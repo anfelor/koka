@@ -35,10 +35,14 @@ data Mode = Test | New | Update
   deriving (Eq, Ord, Show)
 
 
-data Options = Options{ mode :: Mode, cabal :: Bool, sysghc:: Bool, opt :: Int, target :: String, par :: Bool, rebuild :: Bool,
-                        quick :: Bool, shard :: (Int,Int), runtimes :: FilePath }
+-- the C backend, or the typed backend (`--typedc`, executing the typed executable)
+data Backend = BackendC | BackendTyped
+  deriving (Eq, Ord, Show)
 
-optionsDefault = Options Test False False 0 "" True False False (1,1) ""
+data Options = Options{ mode :: Mode, cabal :: Bool, sysghc:: Bool, opt :: Int, target :: String, par :: Bool, rebuild :: Bool,
+                        quick :: Bool, shard :: (Int,Int), runtimes :: FilePath, backends :: [Backend] }
+
+optionsDefault = Options Test False False 0 "" True False False (1,1) "" [BackendC]
 
 data Cfg = Cfg{ flags   :: [String],
                 options :: Options,
@@ -114,10 +118,15 @@ extendCfg (Cfg flags1 opts1 fexclude1 fslow1) (Cfg flags2 opts2 fexclude2 fslow2
   = Cfg (flags1 ++ flags2) opts1
         (\t s -> fexclude1 t s || fexclude2 t s) (\s -> fslow1 s || fslow2 s)
 
-initialCfg :: Options -> Cfg
-initialCfg options
-  = makeCfg (commonFlags ++ if (not (null (target options))) then ["--target=" ++ target options] else [])
+initialCfg :: Options -> Backend -> Cfg
+initialCfg options backend
+  = makeCfg (commonFlags ++ backendFlags ++ if (not (null (target options))) then ["--target=" ++ target options] else [])
             options [] [] []
+  where
+    -- the typed backend needs its own build directory as it generates extra C for every module
+    backendFlags = case backend of
+                     BackendC     -> []
+                     BackendTyped -> ["--typedc", "--buildtag=test-typed"]
 
 
 readFlagsFile :: FilePath -> IO [String]
@@ -203,7 +212,7 @@ runTime err
                          (secs,'s':_) <- reads rest ]
 
 -- precompile and stop on failure (as parallel tests would otherwise race to build the same modules)
-precompile :: Cfg -> FilePath -> IO ()
+precompile :: Cfg -> FilePath -> IO String
 precompile cfg fp
   = do (exitCode, out, err) <- runKokaProcess cfg "" fp
        when (exitCode /= ExitSuccess) $
@@ -211,6 +220,7 @@ precompile cfg fp
             hPutStrLn stderr ("error: failed to precompile " ++ fp ++ " (" ++ show exitCode ++ ")")
             hPutStrLn stderr (out ++ err)
             exitFailure
+       return (testSanitize "" out)
 
 runKokaProcess :: Cfg -> FilePath -> FilePath -> IO (ExitCode, String, String)
 runKokaProcess cfg kokaDir fp
@@ -310,6 +320,8 @@ processOptions arg (options,hargs)
       then (options{runtimes=drop 11 arg}, hargs)
     else if (take 8 arg == "--shard=")
       then (options{shard=parseShard (drop 8 arg)}, hargs)
+    else if (take 10 arg == "--backend=")
+      then (options{backends=parseBackend (drop 10 arg)}, hargs)
       else (options, arg : hargs)
   where
     parseShard :: String -> (Int,Int)
@@ -323,6 +335,12 @@ processOptions arg (options,hargs)
     parseMode "update" = Update
     parseMode "test" = Test
     parseMode m = error $ "Unrecognized mode: " ++ show m
+
+    parseBackend :: String -> [Backend]
+    parseBackend "c" = [BackendC]
+    parseBackend "typed" = [BackendTyped]
+    parseBackend "both" = [BackendC,BackendTyped]
+    parseBackend b = error $ "Unrecognized backend: " ++ show b
 
 getOptions :: IO (Options , [String])
 getOptions
@@ -338,27 +356,20 @@ main = do
                  return (maybe "" id stackExe == "")
   let options = options0{ cabal = cabalEnv || cabal options0 }
   hcfg <- readConfig defaultConfig args
+  -- the typed backend only generates native C; new and updated expected output come from the C backend
+  let runBackends = if (null (target options) && mode options == Test) then backends options else filter (/= BackendTyped) (backends options)
   putStrLn "pre-compiling standard libraries..."
-  -- compile all standard libraries before testing so we can run in parallel
-  let cfg = initialCfg options
-      stdcfg = if rebuild options then cfg{ flags = flags cfg ++ ["-r", "-l"]} else cfg
-  precompile stdcfg{flags = "-e" : flags stdcfg} (if target options == "wasm" then "util/link-wasm.kk" else "util/link-test.kk")
-  -- precompile bench by compiling a dependent file (ensures correct module name resolution)
-  precompile stdcfg "test/lazy/queue/bankers.kk"
-  -- precompile mpat-lib so test/cgen/mpat.kk loads it from the .kki
-  precompile stdcfg "test/cgen/mpat-lib.kk"
-  -- precompile specbox-lib so test/cgen/specbox.kk loads it from the .kki
-  -- (both carry a -O2 .flags file so they share one build directory)
-  precompile stdcfg "test/cgen/specbox-lib.kk"
-  -- precompile the syn-nested chain so syn-nested1 emits only its own core
-  precompile stdcfg{flags = flags stdcfg ++ ["-l"]} "test/parc/syn-nested1c.kk"
-  precompile stdcfg{flags = flags stdcfg ++ ["--target=js"]} "util/link-test.kk" -- precompiled js libraries as well
+  precompiled <- mapM (precompileBackend options) runBackends
   putStrLn "ok."
   runTimes <- newIORef M.empty
   let spec = if target options == "names"
                then NameSpec.spec
                else (if (target options == "js" || not (par options)) then id else parallel) $
-                    discoverTests runTimes cfg (pwd </> "test")
+                    mapM_ (\(backend,out) -> withBackend backend $
+                                              do when (backend == BackendTyped) $ typedStdTest out
+                                                 discoverTests runTimes (initialCfg options backend) (pwd </> "test"))
+                          (zip runBackends precompiled)
+      withBackend backend = if (length runBackends > 1) then describe (backendName backend) else id
   summary <- withArgs [] (runSpec spec hcfg{configFormat=Just (formatterToFormat (specProgress runTimes))})
   unless (null (runtimes options)) $ writeRunTimes (runtimes options) runTimes
   evaluateSummary summary
@@ -370,6 +381,37 @@ writeRunTimes fname runTimes
        createDirectoryIfMissing True (takeDirectory fname)
        writeFile fname $ encode $ makeObj
          [("tests", makeObj [(intercalate "/" key, showJSON (round (secs * 1000) :: Int)) | (key,secs) <- M.toList times])]
+
+backendName :: Backend -> String
+backendName BackendC     = "c"
+backendName BackendTyped = "typed"
+
+-- the typed backend reports problems in the precompiled modules (not in the tests) only once,
+-- when they are compiled (use `--rebuild` to check them again)
+typedStdTest :: String -> Spec
+typedStdTest out
+  = it "std" $ filter ("typed " `isPrefixOf`) (lines out) `shouldBe` []
+
+-- compile all standard libraries before testing so we can run in parallel (and return the output)
+precompileBackend :: Options -> Backend -> IO String
+precompileBackend options backend
+  = do let cfg = initialCfg options backend
+           stdcfg = if rebuild options then cfg{ flags = flags cfg ++ ["-r", "-l"]} else cfg
+       outs <- sequence
+         [ precompile stdcfg{flags = "-e" : flags stdcfg} (if target options == "wasm" then "util/link-wasm.kk" else "util/link-test.kk")
+           -- precompile bench by compiling a dependent file (ensures correct module name resolution)
+         , precompile stdcfg "test/lazy/queue/bankers.kk"
+           -- precompile mpat-lib so test/cgen/mpat.kk loads it from the .kki
+         , precompile stdcfg "test/cgen/mpat-lib.kk"
+           -- precompile specbox-lib so test/cgen/specbox.kk loads it from the .kki
+           -- (both carry a -O2 .flags file so they share one build directory)
+         , precompile stdcfg "test/cgen/specbox-lib.kk"
+           -- precompile the syn-nested chain so syn-nested1 emits only its own core
+         , precompile stdcfg{flags = flags stdcfg ++ ["-l"]} "test/parc/syn-nested1c.kk"
+         ]
+       when (backend == BackendC) $
+         void $ precompile stdcfg{flags = "--target=js":(flags stdcfg)} "util/link-test.kk" -- precompiled js libraries as well
+       return (unlines outs)
 
 
 specProgress :: RunTimes -> Formatter
