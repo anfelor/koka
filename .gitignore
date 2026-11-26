@@ -42,6 +42,3 @@ precompiled/
 ghc-rts.wasm
 SETUP.md
 cabal.project.local
-
-# Local typed-backend plans
-/src/Backend/Typed/Plan/
