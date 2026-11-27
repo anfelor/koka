@@ -18,10 +18,14 @@
   Closures get no credits. The body of a join point (which runs at most once) asks
   its jumps for the credits it needs as extra parameters: an allocation that finds
   no credit adds one. A jump passes an available credit of each size, or an empty one.
-  If the jumps pass credits with the same description, or empty ones, the parameter gets that
-  description: the unique branch of a drop specialization frees the block of `z` before its
-  jump, and the join point then reuses it with the description of `z.contents`.
+  Drop specialization reserves its own block for its join body: if used, the unique branch
+  passes that block and the shared branch passes an empty credit, never an unrelated outer
+  credit. If unused, the block is still freed before the jump.
+  Other credit parameters get a description when their nonempty arguments agree on it.
   The body of a recursive join point, like a closure, gets no credits from its jumps.
+  A uniqueness test gives its unique branch priority: its shared branch may use incoming
+  credits only where the unique branch uses them too, and may not ask for more. Otherwise
+  a shared-only fallback could spend an outer credit and free it on the unique path.
 -}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Passes.Reuse( reuseProgram ) where
@@ -32,7 +36,7 @@ import Data.Maybe( fromMaybe )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( boxTag, child, descendA, descendE, descendV, fvV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
-import Lidar.Passes.Common( trivialTy, defGamma, NameSupply, dropValue, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf )
+import Lidar.Passes.Common( trivialTy, defGamma, NameSupply, dropValue, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
 import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
@@ -40,7 +44,7 @@ import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferA
 type Credits = [(Path,Int)]
 
 -- `reJoins`: the sizes of the credits that each join point in scope asks for
-data REnv = REnv{ reEnv :: Env, reGamma :: Gamma, reJoins :: M.Map Name [Int] }
+data REnv = REnv{ reEnv :: Env, reGamma :: Gamma, reJoins :: M.Map Name [Int], reAsk :: Bool }
 
 -- `rsCredits`: the available credits, newest first;
 -- `rsAsked`: in the body of a join point, the credits that it asks for;
@@ -72,7 +76,8 @@ takeCredit n
   = do cs <- credits
        case [r | (r,m) <- cs, m == n] of
          (r:_) -> spend r >> return (Just r)
-         [] -> do mbAsked <- gets rsAsked
+         [] -> do canAsk <- asks reAsk
+                  mbAsked <- if canAsk then gets rsAsked else return Nothing
                   case mbAsked of
                     Just as -> do r <- fresh
                                   modify (\s -> s{ rsAsked = Just (as ++ [(r,n)]) })
@@ -84,13 +89,13 @@ scope :: Maybe Credits -> R a -> R (a, Maybe Credits)
 scope ask action
   = do s <- get
        put s{ rsCredits = [], rsAsked = ask }
-       x <- action
+       x <- local (\re -> re{ reAsk = True }) action
        s' <- get
        put s'{ rsCredits = rsCredits s, rsAsked = rsAsked s }
        return (x, rsAsked s')
 
 reuseProgram :: Program -> (Program,[String])
-reuseProgram prog = perBody (\d -> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty) (RS (freshFor d) [] Nothing M.empty)) prog
+reuseProgram prog = perBody (\d -> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)) prog
 
 bind :: [(Path,Ty)] -> R a -> R a
 bind bs = local (\re -> re{ reGamma = bindAll bs (reGamma re) })
@@ -140,17 +145,26 @@ ruE expr
       IfYielding v (k3,e3) (k2,e2)
         -> do es <- branches [([(k3,V VToken)],e3),([(k2,V VToken)],e2)]
               return (IfYielding v (k3,es !! 0) (k2,es !! 1))
+      Join j [] [] e (IsUnique z u@(UnboxRu z' _) s)
+        | z == z', Just u' <- passFreed j (child z SCredit) u, sharedJump j z s
+        -> do g <- asks reGamma
+              contents <- liftE (inferAVar g z >>= boxContents)
+              n <- liftE (reuseSize contents)
+              r <- fresh
+              let desc = Just (Contents (Just (boxTag z)) (Var (child z SContents)) contents)
+                  t = VReuse MaybeEmpty n desc
+              ((e',used),as) <- scope (Just []) (bind [(r,V t)] (do
+                setCredits [(r,n)]
+                body <- ruE e
+                used <- notElem r . map fst <$> credits
+                return (body,used)))
+              let ps = [(r,Owned,t) | used]
+                  entry | used = IsUnique z u' (substJump j (\ts vs -> Jump j ts (vs ++ [NoReuse n desc])) s)
+                        | otherwise = IsUnique z u s
+              finishJoin j [] ps e' (fromMaybe [] as) entry
       Join j tvs ps e1 e2
         -> do (e1',as) <- scope (Just []) (bind [(x,V t) | (x,_,t) <- ps] (ruE e1))
-              let rs = fromMaybe [] as
-              e2' <- local (\re -> re{ reJoins = M.insert j (map snd rs) (reJoins re) }) (ruE e2)
-              ds <- gets (M.findWithDefault [] j . rsPassed)
-              modify (\s -> s{ rsPassed = M.delete j (rsPassed s) })
-              g <- asks reGamma
-              let describe d = case nub d of
-                                 [Just c@(Contents _ v _)] | all (`M.member` g) (fvV v) -> Just c
-                                 _ -> Nothing
-              return (Join j tvs (ps ++ [(r,Owned,VReuse MaybeEmpty n (describe d)) | ((r,n),d) <- zip rs (ds ++ repeat [])]) e1' e2')
+              finishJoin j tvs ps e1' (fromMaybe [] as) e2
       JoinRec t ds e
         -> do let group = M.fromList [(joinName d,[]) | d <- ds]
               ds' <- mapM (\d -> (\(e1,_) -> d{ joinBody = e1 }) <$> scope Nothing (local (\re -> re{ reJoins = group }) (bind [(x,V t') | (x,_,t') <- joinParams d] (ruE (joinBody d))))) ds
@@ -194,7 +208,7 @@ ruE expr
                 _ -> fail ("free of a non-credit: " ++ show r)
       IsUnique x e1 e2
         -> do g <- asks reGamma
-              es <- branchActions [withGamma (uniqueGamma g x) (ruE e1), sharedDrop x e2]
+              es <- branchActionsWith True [withGamma (uniqueGamma g x) (ruE e1), sharedDrop x e2]
               return (IsUnique x (es !! 0) (es !! 1))
       IfFull r e1 e2
         -> do es <- branches [([],e1),([],e2)]
@@ -240,6 +254,31 @@ ruE expr
   where
     plain = descendE pure ruV (\_ e -> ruE e) expr
 
+-- DropSpec can nest specializations before the original free/jump. Only accept jumps
+-- that release this block, so the reserved parameter always has its own source.
+passFreed :: Name -> Path -> VExpr -> Maybe VExpr
+passFreed j r (Free r' (Jump k ts vs))
+  | r == r', j == k = Just (Jump k ts (vs ++ [Var r]))
+passFreed j _ (Jump k _ _) | j == k = Nothing
+passFreed j r e = descendE Just Just (\_ -> passFreed j r) e
+
+sharedJump :: Name -> Path -> VExpr -> Bool
+sharedJump j z (Dup _ _ e) = sharedJump j z e
+sharedJump j z (Drop x (Jump k [] [])) = x == z && k == j
+sharedJump _ _ _ = False
+
+-- Finish the ordinary credit requests after any source-specific parameters.
+finishJoin :: Name -> [TVar] -> [(Path,Mode,VType)] -> VExpr -> Credits -> VExpr -> R VExpr
+finishJoin j tvs ps body rs entry
+  = do entry' <- local (\re -> re{ reJoins = M.insert j (map snd rs) (reJoins re) }) (ruE entry)
+       ds <- gets (M.findWithDefault [] j . rsPassed)
+       modify (\s -> s{ rsPassed = M.delete j (rsPassed s) })
+       g <- asks reGamma
+       let describe d = case nub d of
+                          [Just c@(Contents _ v _)] | all (`M.member` g) (fvV v) -> Just c
+                          _ -> Nothing
+       return (Join j tvs (ps ++ [(r,Owned,VReuse MaybeEmpty n (describe d)) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+
 -- Make a credit available in the continuation; retain the original operation if unused.
 offer :: Path -> Int -> (VExpr -> R VExpr) -> (VExpr -> VExpr) -> VExpr -> R VExpr
 offer r n use unusedOp e
@@ -280,17 +319,26 @@ sharedDrop z (Drop x e) | x == z = Drop x <$> ruE e
 sharedDrop _ e = ruE e
 
 branchActions :: [R VExpr] -> R [VExpr]
-branchActions alts
+branchActions = branchActionsWith False
+
+branchActionsWith :: Bool -> [R VExpr] -> R [VExpr]
+branchActionsWith unique alts
   = do cs <- credits
        as0 <- asked
-       rs <- sequence [do as <- asked
-                          let avail = cs ++ (as \\ as0)
-                          setCredits avail
-                          e' <- action
-                          left <- credits
-                          as' <- asked
-                          return (e', [r | (r,_) <- avail ++ (as' \\ as), r `notElem` map fst left])
-                      | action <- alts]
+       let run _ [] = return []
+           run prior (action:rest)
+             = do as <- asked
+                  let shared = unique && not (null prior)
+                      incoming = if shared then [c | c <- cs, fst c `elem` concat prior] else cs
+                      avail = incoming ++ (as \\ as0)
+                  setCredits avail
+                  e' <- local (\re -> re{ reAsk = reAsk re && not shared }) action
+                  left <- credits
+                  as' <- asked
+                  let used = [r | (r,_) <- avail ++ (as' \\ as), r `notElem` map fst left]
+                  rs <- run (used:prior) rest
+                  return ((e',used):rs)
+       rs <- run [] alts
        let usedAny = nub (concatMap snd rs)
        setCredits [c | c <- cs, fst c `notElem` usedAny]
        return [freeAll e [r | r <- usedAny, r `notElem` used] | (e,used) <- rs]
