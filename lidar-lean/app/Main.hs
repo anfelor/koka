@@ -103,7 +103,7 @@ lowerDump flags d = do
   return (final, [("elab",err) | err <- elabErrs] ++ errs)
   where
     opts = Options{ optReuse = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
-                  , optFips = M.empty, optRecGroups = [], optCheckBetween = checkAll flags
+                  , optRecGroups = [], optCheckBetween = checkAll flags
                   , optFoldable = foldable, optExtractable = (`S.member` extractable) }
     extractable = extractableOf d
     lowerProgram' prog

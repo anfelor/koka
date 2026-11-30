@@ -79,7 +79,7 @@ elabDecl x
         do sigs <- asks (dSigs . cDecls)
            case M.lookup name sigs of
              Just (SigVal _ t) -> Just . DefVal name [] AtLoad t <$> elabCode t code
-             Just (SigFun _ ps _ r) ->
+             Just (SigFun _ ps _ r _) ->
                do let (ps',token) = tokenParam ps
                       args = [(p,varPath (D.paramVar p) (D.paramName p),m,t) | (p,(m,t)) <- zip (D.declParams x) ps']
                   (tparam,withTok) <- tokenBinder token
@@ -313,7 +313,7 @@ callsAction t v
                           ctors <- asks (dCtors . cDecls)
                           case M.lookup (leanName c) sigs of
                             _ | M.member c ctors -> return False
-                            Just (SigFun _ ps _ _)
+                            Just (SigFun _ ps _ _ _)
                               | length as == length ps -> return (snd (tokenParam ps))
                               | length as > length ps -> appliesAction t (drop (length ps) as)
                             Just (SigVal _ _) -> appliesAction t as
@@ -391,7 +391,7 @@ elabConst action c as
   = do ds <- asks cDecls
        case (M.lookup c (dCtors ds), M.lookup (leanName c) (dSigs ds)) of
          (Just ci, _) | not (isBuiltinType (ciType ci)) -> elabCon ci (drop (ciNumParams ci) as)
-         (_, Just (SigFun _ ps _ r))
+         (_, Just (SigFun _ ps _ r _))
            | length as == length ps -> do (k,vs) <- args as (map snd ps)
                                           return (k, Call (leanName c) [] vs, r)
            | length as < length ps -> do (k,lam) <- closure (leanName c) ps r as

@@ -240,7 +240,7 @@ closureObject :: Name -> G String
 closureObject f
   = do cx <- ask
        case (M.lookup f (envSigs (cxEnv cx)), cxFun cx f) of
-         (Just (SigFun _ ps _ r), Just cname) ->
+         (Just (SigFun _ ps _ r _), Just cname) ->
            do pls <- liftE (mapM (mapM leafOf . leaves . snd) ps)
               rls <- liftE (mapM leafOf (leaves r))
               if all (== [LObj]) (rls : pls) && length ps <= 16

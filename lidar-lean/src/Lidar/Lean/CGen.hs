@@ -363,7 +363,7 @@ genBox cx tag at v
 genFun :: Ctx -> Name -> G String
 genFun cx f
   = case M.lookup f (envSigs (cxEnv cx)) of
-      Just (SigFun _ ps _ r) ->
+      Just (SigFun _ ps _ r _) ->
         do let own = [t | (_,t) <- ps, t /= VToken]
            pls <- mapM leavesOf own
            rls <- leavesOf r
@@ -705,7 +705,7 @@ genJoins cx dest js recursive e
 genCall :: Ctx -> Dest -> Name -> [VVal] -> G [C]
 genCall cx dest f vs
   = do (ps,r) <- case M.lookup f (envSigs (cxEnv cx)) of
-                   Just (SigFun _ ps _ r) -> return (map snd ps, r)
+                   Just (SigFun _ ps _ r _) -> return (map snd ps, r)
                    _ -> fail ("unknown function " ++ show f)
        rls <- leavesOf r
        tgt <- target cx f

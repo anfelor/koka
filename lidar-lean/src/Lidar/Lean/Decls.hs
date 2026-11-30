@@ -104,7 +104,7 @@ isBuiltinType n = n `elem` map fst rawTypes || n `elem` map fst builtinTypes
 -- the constructors of builtin types that mono code applies, as functions of the runtime
 -- (@lean_nat_to_int@ and @lean_int_neg_succ_of_nat@ consume their argument)
 builtinCtorSigs :: [(D.Name,Sig)]
-builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (VPtr (ACon (leanName "Int") [])))
+builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (VPtr (ACon (leanName "Int") [])) (NoFip False))
                   | c <- ["Int.ofNat","Int.negSucc"] ]
 
 -- the unsigned integer types, whose literals are converted from Nat
@@ -235,7 +235,7 @@ enumDef n cs
 signature :: M.Map D.Name D.Inductive -> D.Link -> [D.Param] -> D.Type -> Sig
 signature inds link ps t
   | null ps = SigVal [] (irType inds t)
-  | otherwise = SigFun [] (zip (map mode borrows) pts) Owned r
+  | otherwise = SigFun [] (zip (map mode borrows) pts) Owned r (NoFip False)
   where
     (pts,r) = funTypes inds (map D.paramType ps) (resultType (length ps) t)
     borrows = case D.linkImpure link of
@@ -277,5 +277,5 @@ declsOf d
               _ -> Nothing
     sigs = M.fromList ([(leanName (D.declName x), signature inds (D.declLink x) (D.declParams x) (D.declType x)) | x <- D.dumpDecls d]
                        ++ [(leanName (D.constName c), signature inds (D.constLink c) ps t) | c <- D.dumpConsts d, Just (ps,t) <- [constSig c]])
-           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw r)) | (n,r) <- uintTypes]
+           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw r) (NoFip False)) | (n,r) <- uintTypes]
            `M.union` M.fromList [(leanName c, sig) | (c,sig) <- builtinCtorSigs]
