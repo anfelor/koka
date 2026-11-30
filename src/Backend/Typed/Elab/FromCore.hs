@@ -770,11 +770,9 @@ elabValOf expr
       C.TypeApp e tys
         -> Just $ do (k1,v) <- elabVal e
                      tys' <- instArgs (typeOf e) tys
-                     if null tys' then return (k1,v)
-                       else do a <- ptrType (typeOf e)
-                               expect <- vt (typeOf expr)
-                               (k2,v') <- coerceInst (VPtr (instA a tys')) expect (tapp v tys')
-                               return (k1 . k2,v')
+                     expect <- vt (typeOf expr)
+                     (k2,v') <- instValue v (typeOf e) tys' expect
+                     return (k1 . k2,v')
       C.TypeLam tvs e | not (any tvarStar tvs) -> Just (elabVal e)
       C.Lam pars _ body -> Just $ do t <- vt (typeOf expr)
                                      (k,lam) <- captureFields body (elabLam t pars body)
@@ -898,7 +896,7 @@ elabNamed e x tp info tys
                  (ki,w) <- case (tys', M.lookup x (envBinders e)) of
                              -- a use at other effects than its binder (`() -> int` as `() -> console int`)
                              ([],Just bt) -> coerceInst bt expect v
-                             _ -> instLocal v tp tys' expect
+                             _ -> instValue v tp tys' expect
                  return (k . ki,w)
          else do sig <- globalSig x tp info
                  case sig of
@@ -919,11 +917,16 @@ etaOwned x tysD params res
   = do ys <- mapM (const (fresh "e")) params
        return (Lam [(y,Owned,p) | (y,p) <- zip ys params] res (Call (toLidar x) tysD (map Var ys)))
 
-instLocal :: VVal -> Type -> [AType] -> VType -> E (K,VVal)
-instLocal v _ [] _ = return (id,v)
-instLocal v tp tys' expect
+-- the instance of a value of the Koka type `tp` at `tys'`, coerced to `expect`. A Koka
+-- `forall` whose type variables its body does not use has no IR quantifier (`elabType`), so
+-- there is nothing to instantiate.
+instValue :: VVal -> Type -> [AType] -> VType -> E (K,VVal)
+instValue v _ [] _ = return (id,v)
+instValue v tp tys' expect
   = do a <- ptrType tp
-       coerceInst (VPtr (instA a tys')) expect (TyApp v tys')
+       case a of
+         AForall tvs b -> coerceInst (VPtr (inst tvs tys' b)) expect (TyApp v tys')
+         _             -> coerceInst (VPtr a) expect v
 
 ptrType :: Type -> E AType
 ptrType tp = do t <- vt tp
@@ -934,10 +937,6 @@ ptrType tp = do t <- vt tp
 mkTypeApp :: C.Expr -> [Type] -> C.Expr
 mkTypeApp e []  = e
 mkTypeApp e tys = C.TypeApp e tys
-
-instA :: AType -> [AType] -> AType
-instA (AForall tvs a) tys = inst tvs tys a
-instA a _ = a
 
 -- constructors
 
