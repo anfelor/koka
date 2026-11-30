@@ -464,9 +464,11 @@ ctailFoundArg cname mbC mkConsApp field mkTailApp resTp -- f fargs
                                   alwaysAffine <- getIsAlwaysAffine
                                   tpl <- getTargetPlatform
                                   let comp = makeCCtxExtend gamma tpl slot consName (maybe consName id mbC) cname (getName fieldName) resTp alwaysAffine
-                                      ctailCall   = mkTailApp ctailVar comp
-                                  return $ (defs ++ [DefNonRec (makeTDef consName cons)]
-                                            ,ctailCall)
+                                  -- Finish the context before a recursive argument can yield.
+                                  -- A continuation can capture the context, but not a bare hole.
+                                  acc <- uniqueTName (typeOf comp)
+                                  return (defs ++ [DefNonRec (makeTDef consName cons), DefNonRec (makeTDef acc comp)]
+                                         ,mkTailApp ctailVar (Var acc InfoNone))
 
 
 --------------------------------------------------------------------------

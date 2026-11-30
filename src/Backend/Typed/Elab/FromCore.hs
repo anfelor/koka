@@ -52,7 +52,7 @@ elabProgram nt ffi imports core
         exts    = M.keysSet externs
         isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList (importSigs (core:imports)), Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
         (tdefs,tdefErrs) = typeDefs nt
-        env0    = Env nt tdefs S.empty S.empty isigs M.empty S.empty M.empty VUnit M.empty exts False
+        env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty VUnit M.empty exts False
         run (sigs,ds,errs,notes) def
           = let label msg = show (C.defName def) ++ ": " ++ msg
             in case runE (elabDef (inlineOf def) def) env0{ envTrusted = C.defName def `elem` trustedNulls } (St 0 sigs [] Nothing) of
@@ -580,13 +580,9 @@ elabApp f args resTp
 elabApp f args resTp
   = do mbsig <- globalOf f
        case mbsig of
-         Just (g,sig@(SigFun _ ps _ _ _),gtp,tys)
+         Just (g,sig@SigFun{},gtp,tys)
            -> do (tysD,params,res) <- instFun g sig gtp tys
-                 e <- env
-                 let copies = [m == Unique && captured e arg | ((m,_),arg) <- zip ps args] ++ repeat False
-                 callWith (coerceCall g)
-                          (\vs -> do (ks,vs') <- unzip <$> sequence (zipWith3 ctxCopy copies params vs)
-                                     return (compose ks (Call (toLidar g) tysD vs'))) params res args
+                 callWith (coerceCall g) (callGlobal g tysD params) (map snd params) res args
          _ -> do t <- vt (typeOf f)
                  own <- ownResult f t
                  (k1,fv,u) <- case own of
@@ -652,7 +648,7 @@ isFunInfo (C.InfoArity _ _)  = True
 isFunInfo (C.InfoExternal _) = True
 isFunInfo _                  = False
 
-instFun :: Name -> Sig -> Type -> [Type] -> E ([AType],[VType],VType)
+instFun :: Name -> Sig -> Type -> [Type] -> E ([AType],[(Mode,VType)],VType)
 instFun g (SigFun tvs params _ res _) gtp tys
   = do e <- env
        tys' <- instArgs gtp tys
@@ -661,8 +657,8 @@ instFun g (SigFun tvs params _ res _) gtp tys
            (utvs,ubody) = splitForallA useA
            used = inst utvs tys' ubody
        case (fmap (M.map (inst utvs tys')) (match tvs pat ubody), match tvs pat used) of
-         (Just sub,_) -> return (map (instOf sub) tvs, map (subst sub . snd) params, subst sub res)
-         (_,Just sub) -> return (map (instOf sub) tvs, map (subst sub . snd) params, subst sub res)
+         (Just sub,_) -> return (map (instOf sub) tvs, map (fmap (subst sub)) params, subst sub res)
+         (_,Just sub) -> return (map (instOf sub) tvs, map (fmap (subst sub)) params, subst sub res)
          _ -> failE ("use of " ++ show g ++ " does not match its signature:\n  declared: " ++ show pat ++ "\n  used    : " ++ show ubody)
 instFun g _ _ _ = failE ("not a function: " ++ show g)
 
@@ -850,7 +846,7 @@ elabLam (VPtr (AFun qs res)) pars body
   = do (ps,ks) <- unzip <$> mapM lamParam (zip pars qs)
        ts <- mapM (vt . tnameType) pars
        (k,token) <- tokenBinder qs
-       body' <- inClosure (withTypedLocals (zip (map getName pars) ts) (tokenIn token (elabExprAt res body)))
+       body' <- withTypedLocals (zip (map getName pars) ts) (tokenIn token (elabExprAt res body))
        return (Lam (ps ++ k) res (compose ks body'))
 elabLam t _ _ = failE ("expecting a function type for a lambda: " ++ ppr t)
 
@@ -919,7 +915,7 @@ elabNamed e x tp info tys
          else do sig <- globalSig x tp info
                  case sig of
                    SigFun tvs ps _ r _ -> do (tysD,params,res) <- instFun x sig tp tys
-                                             let a = AFun [(Owned,p) | p <- params] res
+                                             let a = AFun [(Owned,p) | (_,p) <- params] res
                                              f <- if any ((/= Owned) . fst) ps then Ptr a <$> etaOwned x tysD params res
                                                                                else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
                                              coerceInst (VPtr a) expect f
@@ -930,10 +926,11 @@ elabNamed e x tp info tys
                    SigCon _ _ _   -> failE ("constructor used as a variable: " ++ show x)
 
 -- closures only have owned parameters ([fun]): wrap a function that borrows (or takes a unique argument)
-etaOwned :: Name -> [AType] -> [VType] -> VType -> E AVal
+etaOwned :: Name -> [AType] -> [(Mode,VType)] -> VType -> E AVal
 etaOwned x tysD params res
   = do ys <- mapM (const (fresh "e")) params
-       return (Lam [(y,Owned,p) | (y,p) <- zip ys params] res (Call (toLidar x) tysD (map Var ys)))
+       body <- callGlobal x tysD params (map Var ys)
+       return (Lam [(y,Owned,p) | (y,(_,p)) <- zip ys params] res body)
 
 -- the instance of a value of the Koka type `tp` at `tys'`, coerced to `expect`. A Koka
 -- `forall` whose type variables its body does not use has no IR quantifier (`elabType`), so
@@ -1063,14 +1060,12 @@ elabCtx mbAcc res addr resTp
                  (kc,c') <- ctxCopy (not linear) tacc c
                  return (k0 (k1 (kc (Append c' (Context b v)))))
 
--- A closure (such as the continuation of an effect that may resume more than once) only owns
--- the contexts that it captures: it copies one that it passes to a unique parameter (if it is
--- shared).
-captured :: Env -> C.Expr -> Bool
-captured e arg
-  = case arg of
-      C.Var x _ -> S.member (getName x) (envCaptured e)
-      _ -> False
+-- A lifted continuation may forward an owned context to a unique parameter.
+-- UniqueJoins removes the copy when the argument is already unique.
+callGlobal :: Name -> [AType] -> [(Mode,VType)] -> [VVal] -> E VExpr
+callGlobal g tys params vs
+  = do (ks,args) <- unzip <$> sequence [ctxCopy (m == Unique) t v | ((m,t),v) <- zip params vs]
+       return (compose ks (Call (toLidar g) tys args))
 
 -- a copy of a context of type `t` that may be shared, bound by a `let` (if `True`)
 ctxCopy :: Bool -> VType -> VVal -> E (K,VVal)

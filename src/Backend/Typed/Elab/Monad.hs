@@ -9,7 +9,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
 module Backend.Typed.Elab.Monad( Env(..), St(..), E
-                              , runE, failE, tr, env, withLocals, withTypedLocals, withFields, withTVars, withHole, inClosure
+                              , runE, failE, tr, env, withLocals, withTypedLocals, withFields, withTVars, withHole
                               , withResult, result
                               , rootOf, fresh, freshName, recordSig, note, vt
                               , currentToken, setToken, takeToken, takeTokenIf, tokenIn, region, branch
@@ -31,7 +31,6 @@ import Backend.Typed.Elab.TypeInfo
 -- `envHoles`: the variables bound to the parts of a constructor context under construction:
 -- a value that contains the hole, or (`Nothing`) the address of the hole. They are not bound
 -- in the IR; their uses become parts of a `ctx` value.
--- `envCaptured`: the locals that the innermost closure captures.
 -- `envResult`: the type at which an expression in tail position is elaborated (`withResult`).
 -- `envBinders`: the types of the binders of locals, whose uses may have other effects, and
 -- which may be `V?` where the Koka type is `V` (a result that may be the dummy of a yield).
@@ -40,7 +39,7 @@ import Backend.Typed.Elab.TypeInfo
 -- `envExterns`: the externals in scope. `envTrusted`: whether a `V?` is used as a `V` without a
 -- test for null (`Coerce.extractNull`).
 data Env = Env{ envNT :: Newtypes, envTypes :: TypeDefs, envLocals :: S.Set Name, envTVars :: S.Set TVar, envSigs :: M.Map Name Sig
-              , envHoles :: M.Map Name (Maybe VVal), envCaptured :: S.Set Name
+              , envHoles :: M.Map Name (Maybe VVal)
               , envFields :: M.Map Name (K,VVal), envResult :: VType, envBinders :: M.Map Name VType
               , envExterns :: S.Set Name, envTrusted :: Bool }
 
@@ -70,7 +69,7 @@ env :: E Env
 env = ask
 
 withLocals :: [Name] -> E a -> E a
-withLocals xs = local (\e -> e{ envLocals = foldr S.insert (envLocals e) xs, envCaptured = foldr S.delete (envCaptured e) xs
+withLocals xs = local (\e -> e{ envLocals = foldr S.insert (envLocals e) xs
                                            , envFields = foldr M.delete (envFields e) xs, envBinders = foldr M.delete (envBinders e) xs })
 
 -- locals with the types of their binders
@@ -82,10 +81,6 @@ withTypedLocals xs m = withLocals (map fst xs) (local (\e -> e{ envBinders = M.u
 withFields :: [(Name,(K,VVal))] -> E a -> E a
 withFields fs action = withLocals (map fst fs)
   (local (\e -> e{ envFields = M.union (M.fromList fs) (envFields e) }) action)
-
--- the body of a closure, which captures the locals in scope
-inClosure :: E a -> E a
-inClosure = local (\e -> e{ envCaptured = envLocals e })
 
 withHole :: Name -> Maybe VVal -> E a -> E a
 withHole x v = local (\e -> e{ envHoles = M.insert x v (envHoles e) })
