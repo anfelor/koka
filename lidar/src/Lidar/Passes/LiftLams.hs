@@ -20,6 +20,10 @@
 
   An eta-expansion `fn(x̄) h[B̄](x̄)` is not lifted but becomes `h[B̄]` if h can be a closure
   (`[fun]`: owned parameters and result), so that it needs no function of its own.
+
+  A lifted function has the annotation of the function it comes from, without allocations:
+  `fip(n)` becomes `fip` and `fbip(n)` becomes `fbip`, as `CheckFip` requires of the
+  functions passed as closures.
 -}
 module Lidar.Passes.LiftLams( liftLamsProgram ) where
 
@@ -35,12 +39,21 @@ import Lidar.Passes.Common( tvarsA )
 
 liftLamsProgram :: Program -> Program
 liftLamsProgram prog
-  = prog{ progSigs = M.union (progSigs prog) (M.fromList [(defName d, sigOf d) | d <- lifted])
+  = prog{ progSigs = M.union (progSigs prog) (M.fromList [(defName d, sigOf d fip) | (d,fip) <- lifted])
         , progDefs = concat [ds ++ [d] | (d,ds) <- results] }
   where
     results = map (liftDef (progSigs prog)) (progDefs prog)
-    lifted = concatMap snd results
-    sigOf d = SigFun (defParams d) [(m,t) | (_,m,t) <- defArgs d] (defResMode d) (defRes d) (NoFip False)
+    lifted = [(d, lambdaFip (fipOf (progSigs prog) (defName f))) | (f,ds) <- results, d <- ds]
+    sigOf d = SigFun (defParams d) [(m,t) | (_,m,t) <- defArgs d] (defResMode d) (defRes d)
+
+-- the annotation of a function lifted from a lambda of a function with the given annotation:
+-- a closure may be called any number of times, so it allocates nothing
+lambdaFip :: Fip -> Fip
+lambdaFip fip
+  = case fip of
+      Fip _    -> Fip (AllocAtMost 0)
+      Fbip _ t -> Fbip (AllocAtMost 0) t
+      NoFip t  -> NoFip t
 
 -- a definition with its lambdas lifted, and the functions of those lambdas
 liftDef :: Sigs -> Def -> (Def,[Def])

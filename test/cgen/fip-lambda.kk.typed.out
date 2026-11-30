@@ -1,0 +1,11 @@
+typed fip after reuse: cgen/fip-lambda/@lam1-first: fip fun: dropping ys@deref@roll@Cons@contents@tail@deref causes deallocation
+typed fip after reuse: cgen/fip-lambda/@lam1-first: fip fun: freeing the reuse credit ys@deref@roll@Cons@credit causes deallocation
+typed fip after reuse: cgen/fip-lambda/first: fip fun: dropping @rca0@deref causes deallocation
+typed fip after reuse: cgen/fip-lambda/@lam1-inc: fip fun: call to a (mutually) recursive function: cgen/fip-lambda/inc
+typed fip after reuse: cgen/fip-lambda/inc: fip fun: the (mutually) recursive function cgen/fip-lambda/@lam1-inc is passed as a closure
+typed fip after reuse: cgen/fip-lambda/inc: fip fun: dropping @rca0@deref causes deallocation
+typed fip after reuse: cgen/fip-lambda/use-h: fip fun: the function cgen/fip-lambda/h is passed as a closure, but is not annotated
+typed fip after reuse: cgen/fip-lambda/use-h: fip fun: the function cgen/fip-lambda/h is passed as a closure and may be called an unlimited number of times, but allocates
+typed fip after reuse: cgen/fip-lambda/use-h: fip fun: dropping @cxxx@deref causes deallocation
+typed fip after match: cgen/fip-lambda/@lam1-first: fip fun: dropping ys@deref@roll@hi@Cons@contents@tail@deref causes deallocation
+typed fip after match: cgen/fip-lambda/@lam1-first: fip fun: freeing the reuse credit ys@deref@roll@hi@Cons@credit causes deallocation

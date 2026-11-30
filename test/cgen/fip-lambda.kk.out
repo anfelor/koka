@@ -1,0 +1,32 @@
+1
+[2,3,4]
+42
+test/cgen/fip-lambda@kk(9, 9): warning: fip fun first: allocating a lambda expression
+test/cgen/fip-lambda@kk(9, 9): warning: fip fun first: binding a wildcard pattern of type list<int> causes deallocation
+test/cgen/fip-lambda@kk(9, 9): warning: fip fun first: the matched constructor Cons/16 is not reused
+test/cgen/fip-lambda@kk(9, 9): warning: fip fun first: passing owned expressions as borrowed causes deallocation:
+ fn(ys: list<int>){
+ match (ys) {
+ (std/core/types/Cons((y: int), _) : list<int> )
+ -> y;
+ (@skip std/core/types/Nil() : (list<int>) )
+ -> 0;
+ };
+ }
+test/cgen/fip-lambda@kk(14, 9): warning: fip fun inc: allocating a lambda expression
+test/cgen/fip-lambda@kk(14, 9): warning: fip fun inc: non-tail call to a (mutually) recursive function: inc
+test/cgen/fip-lambda@kk(14, 9): warning: fip fun inc: passing owned expressions as borrowed causes deallocation:
+ fn<div>(ys: list<int>){
+ match (ys) {
+ (std/core/types/Cons((y: int), (yy: list<int>)) : list<int> )
+ -> std/core/types/Cons((std/core/types/@open(std/core/int/(+))(y, 1)), (std/core/types/@open(cgen/fip-lambda/inc)(yy)));
+ (@skip std/core/types/Nil() : (list<int>) )
+ -> std/core/types/Nil;
+ };
+ }
+test/cgen/fip-lambda@kk(21, 9): warning: fip fun use-h: allocating a lambda expression
+test/cgen/fip-lambda@kk(21, 9): warning: fip fun use-h: calling a non-fip function: h
+test/cgen/fip-lambda@kk(21, 9): warning: fip fun use-h: passing owned expressions as borrowed causes deallocation:
+ fn(y: int){
+ std/core/types/@open(cgen/fip-lambda/h)(y);
+ }
