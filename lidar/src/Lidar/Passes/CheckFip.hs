@@ -29,7 +29,9 @@
   - A call to the recursive group uses stack, in a tail position or not: only a jump to a
     recursive join point in its body becomes a loop (TailRec has made join points of the
     tail calls it could). The recursive group of a definition is its strongly connected
-    component in the graph of references between definitions (`recGroups`).
+    component in the graph of references between definitions (`recGroups`), outside the
+    paths that are not checked on which an effect yields (below): Koka's continuations
+    `@mlift` call the function they come from, also through a TailRec worker.
   - A static closure `Fun h` allocates nothing, but may be called any number of times. As in
     the frontend for a function passed as an argument, the annotation of `h` must be
     subsumed by that of the definition, `h` must not allocate unless the definition may
@@ -48,10 +50,11 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.List( nub, intercalate )
 import Data.Functor.Const( Const(..) )
+import Data.Functor.Identity( Identity(..) )
 import Control.Monad( unless, when )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, within )
+import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within )
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
@@ -100,7 +103,7 @@ checkFip :: Program -> [String]
 checkFip prog
   = concat [checkDef d fip | d@DefFun{} <- progDefs prog, let fip = fipOf (progSigs prog) (defName d), not (isFipTop fip)]
   where
-    groups = recGroups prog
+    groups = recGroups (globalsE . unyielding) prog
     checkDef d fip
       = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [x | (x,Borrowed,_) <- defArgs d]
             fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty
@@ -108,6 +111,13 @@ checkFip prog
         in case runM (fipE (defBody d)) fenv (FS 0 M.empty []) of
              Right ((cost,_),st) -> map label (nub (fsMsgs st) ++ allocMsg fip cost)
              Left err -> [label ("internal: " ++ err)]
+
+-- an expression without the paths on which an effect yields, which are not checked
+unyielding :: VExpr -> VExpr
+unyielding expr
+  = case expr of
+      IfYielding _ _ (_,e) -> unyielding e
+      _ -> runIdentity (descendAll (\_ e -> Identity (unyielding e)) expr)
 
 allocMsg :: Fip -> Cost -> [String]
 allocMsg fip cost

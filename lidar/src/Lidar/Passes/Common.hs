@@ -28,10 +28,10 @@ import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
 
 -- the recursive group of each definition: its strongly connected component in the graph of
--- the globals that definitions refer to
-recGroups :: Program -> M.Map Name (S.Set Name)
-recGroups prog
-  = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globalsE (defBody d))) | d <- progDefs prog]
+-- the globals that the bodies of definitions refer to (`globalsE`, or fewer)
+recGroups :: (VExpr -> S.Set Name) -> Program -> M.Map Name (S.Set Name)
+recGroups globals prog
+  = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globals (defBody d))) | d <- progDefs prog]
                            , let group = S.fromList (map defName (flattenSCC scc)), f <- S.toList group ]
 
 -- the modes of the parameters of a call with n arguments

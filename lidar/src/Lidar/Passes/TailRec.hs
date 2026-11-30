@@ -22,18 +22,21 @@
   of the function only has its parameters in scope, so the join point is closed.
 
   Functions f₁, ..., fₙ (n ≥ 2) that call each other in tail position share a worker, which
-  takes the arguments of one of them as an unboxed sum, and whose group of join points has a
-  body for each function:
+  takes the owned arguments of one of them as an unboxed sum, and whose group of join points
+  has a body for each function:
 
-    fun w⟨ā,b̄₁,...,b̄ₙ⟩(s :q ⊕ᵢ ⊗V̄ᵢ) : W
-      = join rec : W { j₁⟨c̄₁⟩(x̄₁ :q V̄₁) = e₁'; ...; jₙ⟨c̄ₙ⟩(x̄ₙ :q V̄ₙ) = eₙ' }
-        in case s of { injᵢ y -> jump jᵢ[c̄ᵢ](y.field₀, ...) }
-    inline fun fᵢ⟨āᵢ,b̄ᵢ⟩(x̄ᵢ :q V̄ᵢ) : Wᵢ = w[āᵢ,any,...,b̄ᵢ,...,any](injᵢ (x̄ᵢ))
+    fun w⟨ā,b̄₁,...,b̄ₙ⟩(s :q ⊕ᵢ ⊗V̄ᵢ, z̄ :p̄ Ū) : W
+      = join rec : W { j₁⟨c̄₁⟩(x̄₁ :q V̄₁, ȳ₁ :p̄ Ū₁) = e₁'; ...; jₙ⟨c̄ₙ⟩(x̄ₙ :q V̄ₙ, ȳₙ :p̄ Ūₙ) = eₙ' }
+        in case s of { injᵢ y -> jump jᵢ[c̄ᵢ](y.field₀, ..., z̄) }
+    inline fun fᵢ⟨āᵢ,b̄ᵢ⟩(x̄ᵢ :q V̄ᵢ, ȳᵢ :p̄ Ūᵢ) : Wᵢ = w[āᵢ,any,...,b̄ᵢ,...,any](injᵢ (x̄ᵢ), ȳᵢ)
 
   where eᵢ' replaces the tail calls to the functions of the group by jumps, as above. The
-  results Wᵢ are W up to a renaming of their type parameters āᵢ to ā, and the other type
-  parameters b̄ᵢ of the functions are distinct; the other functions' are `any` in a wrapper.
-  All parameters have the same mode q, and the results the same mode and `fip` annotation.
+  parameters ȳᵢ, which the worker takes as its own z̄ (in their order, but in the join points
+  at their positions among x̄ᵢ), are the borrowed ones and those that hold a token, which a sum
+  cannot. The results Wᵢ and the types Ūᵢ are W and Ū up to a renaming of their type
+  parameters āᵢ to ā, and the other type parameters b̄ᵢ of the functions are distinct; the
+  other functions' are `any` in a wrapper. The parameters in the sum have the same mode q, the
+  others the same modes p̄, and the results the same mode and `fip` annotation.
   The bodies are renamed apart, as the names of a definition are unique. The other calls
   to fᵢ stay calls of its wrapper, which is `inline` (even if fᵢ is `noinline`): C generation
   defines it in the header, where the C compiler can inline it into its callers.
@@ -70,7 +73,7 @@ tailRecProgram prog
     groups = [ds | CyclicSCC scc@(_:_:_) <- stronglyConnComp [(d,defName d,mutualCalls sigs funs d) | d <- M.elems funs]
                  , let ds = [d | d <- progDefs prog, defName d `elem` map defName scc]   -- in program order
                        tvs = concatMap defParams ds
-                 , length tvs == length (nub tvs), length (nub [m | d <- ds, (_,m,_) <- defArgs d]) <= 1]
+                 , length tvs == length (nub tvs), length (nub [m | d <- ds, p@(_,m,_) <- defArgs d, packs p]) <= 1]
     mutuals = map mutual groups
     workers = M.fromList [(defName (head vs),w) | (w,vs) <- mutuals]
     wrappers = M.fromList [(defName v,v) | (_,vs) <- mutuals, v <- vs]
@@ -92,11 +95,11 @@ tailRecDef def
   where
     (j,supply') = freshNameFrom "loop" (freshFor def)
     -- the type parameters that a loop over the body may quantify over
-    cands = others def
+    cands = loose [defRes def] def
 
--- the type parameters of a function that are not in its result
-others :: Def -> [TVar]
-others d = [a | a <- defParams d, a `notElem` ftv (defRes d)]
+-- the type parameters of a function that are not in the given types
+loose :: [VType] -> Def -> [TVar]
+loose ts d = [a | a <- defParams d, a `notElem` concatMap ftv ts]
 
 -- restrict the jumps to `j` in the bodies to the candidates `cs` that some jump changes, which
 -- the join point quantifies over
@@ -105,53 +108,71 @@ restrict j cs bodies = (bs, map (substJump j (\ts -> Jump j [t | (t,c) <- zip ts
   where
     bs = [c | (i,c) <- zip [0..] cs, any (\(ts,_) -> ts !! i /= AVar c) (concatMap (jumps j) bodies)]
 
--- Whether a function can share a worker: its parameters are neither renamed nor tokens.
+-- Whether a function can share a worker: its parameters are not renamed.
 sharesLoops :: Def -> Bool
 sharesLoops d
   = case d of
-      DefFun{ defArgs = args } -> all (\(_,_,t) -> null (mentionedT t) && not (holdsToken t)) args
+      DefFun{ defArgs = args } -> all (\(_,_,t) -> null (mentionedT t)) args
       DefVal{} -> False
 
+-- whether a parameter goes into the sum of a worker: the others (borrowed or holding a token)
+-- are parameters of the worker of their own
+packs :: (Path,Mode,VType) -> Bool
+packs (_,m,t) = m /= Borrowed && not (holdsToken t)
+
+-- the types that the functions of a worker's group share up to a renaming: the result and the
+-- parameters that the worker takes as its own
+shared :: Def -> [VType]
+shared d = defRes d : [t | p@(_,_,t) <- defArgs d, not (packs p)]
+
 -- the functions that a function calls in tail position, if they can share a worker: with the
--- same result up to a renaming of its type parameters, which the call passes unchanged
+-- same shared types up to a renaming of their type parameters, which the call passes unchanged
 mutualCalls :: Sigs -> M.Map Name Def -> Def -> [Name]
 mutualCalls sigs funs d
   = nub [g | (g,tys) <- getConst (tailCallsM (\g tys _ -> Const [(g,tys)]) (defBody d))
            , Just e <- [M.lookup g funs], length tys == length (defParams e)
            , fipOf sigs g == fipOf sigs (defName d), defResMode e == defResMode d
-           , Just _ <- [renaming (defRes e) (defRes d)]
-           , alphaEq (inst (defParams e) tys (defRes e)) (defRes d)]
+           , ownModes e == ownModes d
+           , Just _ <- [renaming (shared e) (shared d)]
+           , and (zipWith alphaEq (map (inst (defParams e) tys) (shared e)) (shared d))]
+  where
+    ownModes x = [m | p@(_,m,_) <- defArgs x, not (packs p)]
 
--- the renaming of the type variables of `t` that gives `u`
-renaming :: VType -> VType -> Maybe (M.Map TVar TVar)
-renaming t u
-  | length as == length bs, alphaEq (subst (M.fromList (zip as (map AVar bs))) t) u = Just (M.fromList (zip as bs))
+-- the renaming of the type variables of `ts` that gives `us`
+renaming :: [VType] -> [VType] -> Maybe (M.Map TVar TVar)
+renaming ts us
+  | length as == length bs, length ts == length us, and (zipWith alphaEq (map (subst sub) ts) us) = Just (M.fromList (zip as bs))
   | otherwise = Nothing
   where
-    as = nub (ftv t)
-    bs = nub (ftv u)
+    as = nub (concatMap ftv ts)
+    bs = nub (concatMap ftv us)
+    sub = M.fromList (zip as (map AVar bs))
 
 -- the worker of a group of functions, and their wrappers
 mutual :: [Def] -> (Def,[Def])
 mutual ds
-  = (DefFun w tvs [(s,q,sumT)] (defResMode d1) res (JoinRec res points (CaseV (Var s) (zipWith3 enter [0..] js points))) InlineAuto
+  = (DefFun w tvs ((s,q,sumT) : own) (defResMode d1) res (JoinRec res points (CaseV (Var s) (zipWith3 enter [0..] js points))) InlineAuto
     , zipWith wrapper [0..] ds)
   where
     d1 = head ds
     res = defRes d1
     w = loopWorkerName (defName d1)
-    q = head ([m | d <- ds, (_,m,_) <- defArgs d] ++ [Owned])
-    -- the type parameters of the result (those of the first function), then the others
-    wtvs = nub (ftv res)
+    q = head ([m | d <- ds, p@(_,m,_) <- defArgs d, packs p] ++ [Owned])
+    -- the shared type parameters (those of the first function), then the others
+    wtvs = nub (concatMap ftv (shared d1))
+    others d = loose (shared d) d
     tvs = wtvs ++ concatMap others ds
-    sigmas = [fromMaybe M.empty (renaming (defRes d) res) | d <- ds]
+    sigmas = [fromMaybe M.empty (renaming (shared d) (shared d1)) | d <- ds]
+    -- the parameters that the worker takes as its own
+    own = [(z,m,t) | (z,(_,m,t)) <- zip zs (filter (not . packs) (defArgs d1))]
     -- the parameters and bodies with the type parameters of the worker, those after the first
     -- renamed apart
     supply = NameSupply 0 (S.unions [used | d <- ds, let NameSupply _ used = freshFor d])
-    (renamed,js,s) = flip evalState supply $
-                       (,,) <$> zipWithM apart [0 :: Int ..] (zip ds sigmas)
-                            <*> mapM (const (state (freshNameFrom "loop"))) ds
-                            <*> state (freshPathFrom "args")
+    (renamed,js,s,zs) = flip evalState supply $
+                          (,,,) <$> zipWithM apart [0 :: Int ..] (zip ds sigmas)
+                                <*> mapM (const (state (freshNameFrom "loop"))) ds
+                                <*> state (freshPathFrom "args")
+                                <*> mapM (const (state (freshPathFrom "arg"))) (filter (not . packs) (defArgs d1))
     apart i (d,sigma)
       = do let sub = M.map AVar sigma
                ps = [(x,m,subst sub t) | (x,m,t) <- defArgs d]
@@ -166,21 +187,31 @@ mutual ds
     (css,bodies) = foldr (\(d,j) (cs,bs) -> let (c,bs') = restrict j (others d) bs in (c:cs,bs'))
                          ([],[tailJumps targets body | (_,body) <- renamed]) (zip ds js)
     points = [JoinDef j c ps body | (j,c,(ps,_),body) <- zip4 js css renamed bodies]
-    sumT = VSum [(tagCon i,prodV [t | (_,_,t) <- joinParams p]) | (i,p) <- zip [0..] points]
-    -- the entry of an alternative: its fields are the arguments
+    sumT = VSum [(tagCon i,prodV [t | x@(_,_,t) <- joinParams p, packs x]) | (i,p) <- zip [0..] points]
+    -- the entry of an alternative: its fields and the worker's own parameters are the arguments
     enter i j p
       = let y = child s (SInjV i (tagCon i))
-            jump = Jump j (map AVar (joinTVars p))
-        in (i,y,case joinParams p of
-                  [] -> jump []
-                  [_] -> jump [Var y]
-                  ps -> let fields = fieldsAt y (prodV [t | (_,_,t) <- ps])
-                        in foldr (\(x,k,_) -> Proj (Var y) k x) (jump [Var x | (x,_,_) <- fields]) fields)
+            packed = [t | x@(_,_,t) <- joinParams p, packs x]
+            fields = if length packed > 1 then fieldsAt y (prodV packed) else []
+            vals = if length packed == 1 then [Var y] else [Var x | (x,_,_) <- fields]
+            jump = Jump j (map AVar (joinTVars p)) (interleave (joinParams p) vals [Var z | (z,_,_) <- own])
+        in (i,y,foldr (\(x,k,_) -> Proj (Var y) k x) jump fields)
     wrapper i d
       = let inverse = M.fromList [(b,a) | (a,b) <- M.toList (sigmas !! i)]
             tys = [AVar (M.findWithDefault b b inverse) | b <- wtvs]
                   ++ concat [map (if k == i then AVar else const atAny) (others e) | (k,e) <- zip [0 :: Int ..] ds]
-        in d{ defBody = Call w tys [Inj i (inst tvs tys sumT) (prodVal [Var x | (x,_,_) <- defArgs d])], defInline = InlineAlways }
+            args = [Var x | p@(x,_,_) <- defArgs d, packs p]
+        in d{ defBody = Call w tys (Inj i (inst tvs tys sumT) (prodVal args) : [Var x | p@(x,_,_) <- defArgs d, not (packs p)])
+            , defInline = InlineAlways }
+
+-- the arguments of parameters, taken from the first list for those in a sum and from the second
+-- for the others
+interleave :: [(Path,Mode,VType)] -> [a] -> [a] -> [a]
+interleave ps xs ys
+  = case (ps,xs,ys) of
+      (p:ps',x:xs',_) | packs p -> x : interleave ps' xs' ys
+      (p:ps',_,y:ys') | not (packs p) -> y : interleave ps' xs ys'
+      _ -> []
 
 -- replace the tail calls to the functions of `points` by jumps to their join points, with the
 -- type parameters of the functions in the join and those that the join may quantify over:

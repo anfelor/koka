@@ -57,7 +57,7 @@ import Data.Monoid( All(..), Any(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( Types(ftv), inst, isPtr )
-import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsV, sameBlock, stepsFrom, within )
+import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within )
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM )
 import Lidar.Query( Gamma )
@@ -73,7 +73,7 @@ closedProgram foldable extractable prog
   where
     (results,st) = runState (mapM closedDef (progDefs prog)) (St M.empty [] 0 S.empty)
     new = reverse (stDefs st)
-    groups = recGroups prog
+    groups = recGroups globalsE prog
     closedDef def = case def of
                       DefFun{} -> do let group = M.findWithDefault S.empty (defName def) groups
                                      r <- closedBody (envOf prog) foldable extractable group def
