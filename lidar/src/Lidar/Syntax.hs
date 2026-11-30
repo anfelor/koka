@@ -1130,7 +1130,7 @@ instance Show Fip where
       showN (AllocAtMost 0) = ""
       showN (AllocAtMost n) = "(" ++ show n ++ ")"
       showN AllocFinitely   = "(n)"
-      showN AllocUnlimited  = ""
+      showN AllocUnlimited  = "(inf)"   -- which Koka never gives
       showTail t = if t then "tail" else ""
       unwords' = intercalate " " . filter (not . null)
 
@@ -1147,10 +1147,17 @@ isFipTop (NoFip False) = True
 isFipTop _             = False
 
 -- signatures Σ
-data Sig = SigFun [TVar] [(Mode,VType)] Mode VType  -- f : ∀ā. (q̄ V̄) -> q W
-         | SigVal [TVar] VType                      -- x : ∀ā. V
-         | SigCon [TVar] [VType] Name               -- C : ∀ā. V̄ -> T⟨ā⟩, a constructor of an open type T
+data Sig = SigFun [TVar] [(Mode,VType)] Mode VType Fip  -- f : ∀ā. (q̄ V̄) -> q W, with its annotation
+         | SigVal [TVar] VType                          -- x : ∀ā. V
+         | SigCon [TVar] [VType] Name                   -- C : ∀ā. V̄ -> T⟨ā⟩, a constructor of an open type T
          deriving (Show)
+
+-- the annotation of the global `f` (none if it is no function)
+fipOf :: Sigs -> Name -> Fip
+fipOf sigs f
+  = case M.lookup f sigs of
+      Just (SigFun _ _ _ _ fip) -> fip
+      _ -> NoFip False
 
 type Sigs = M.Map Name Sig
 

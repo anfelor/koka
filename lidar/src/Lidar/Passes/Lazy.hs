@@ -71,7 +71,7 @@ lazyProgram lazies prog
   where
     withCell cells f sig
       = case (M.lookup f cells, sig) of
-          (Just c, SigFun tvs ((m,_):ps) q r) -> SigFun tvs ((m,c):ps) q r
+          (Just c, SigFun tvs ((m,_):ps) q r fip) -> SigFun tvs ((m,c):ps) q r fip
           _ -> sig
 
 -- the first parameter of a `lazy-C` function is the cell of its constructor, and the first

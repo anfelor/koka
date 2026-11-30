@@ -59,7 +59,7 @@ data Lazies = Lazies{ lzCons :: M.Map Name (Int,Int,[VType]), lzLocked :: S.Set 
 funSig :: Env -> Name -> [AType] -> Q ([VType],VType)
 funSig env f tys
   = case M.lookup f (envSigs env) of
-      Just (SigFun tvs ps _ r) | length tvs == length tys
+      Just (SigFun tvs ps _ r _) | length tvs == length tys
         -> return (map (inst tvs tys . snd) ps, inst tvs tys r)
       Just sig -> Left ("call of " ++ show f ++ " with " ++ show (length tys) ++ " type arguments: " ++ show sig)
       Nothing  -> Left ("unknown function: " ++ show f)

@@ -633,7 +633,7 @@ borrowable _ = False
 resultOfCall :: PEnv -> Name -> [AType] -> P VType
 resultOfCall pe f tys
   = case M.lookup f (envSigs (peEnv pe)) of
-      Just (SigFun tvs _ _ r) -> return (inst tvs tys r)
+      Just (SigFun tvs _ _ r _) -> return (inst tvs tys r)
       _ -> fail ("unknown function " ++ show f)
 
 -- environment

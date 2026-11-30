@@ -50,7 +50,7 @@ elabProgram nt ffi imports core
   = let defs    = map closeDef (filter (not . isLeftOut) (C.flattenDefGroups (C.coreProgDefs core)))
         externs = externsOf (core:imports)
         exts    = M.keysSet externs
-        isigs   = M.fromList [(n,withModes modes sig) | (n,(tp,isFun,modes)) <- M.toList (importSigs (core:imports)), Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
+        isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList (importSigs (core:imports)), Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
         (tdefs,tdefErrs) = typeDefs nt
         env0    = Env nt tdefs S.empty S.empty isigs M.empty S.empty M.empty VUnit M.empty exts False
         run (sigs,ds,errs,notes) def
@@ -122,7 +122,7 @@ elabFunDef inl def pars body
        body' <- withTVars tvs (withTypedLocals [(getName p,t) | (p,(_,t)) <- zip pars args] (tokenIn token (elabExprAt res body)))
        let params = withParamModes (defModes def) args
            args' = [(rootOf (getName p),m,t) | (p,(m,t)) <- zip pars params] ++ k
-       return (DefFun (toLidar (C.defName def)) tvs args' Owned res body' inl, SigFun tvs params Owned res)
+       return (DefFun (toLidar (C.defName def)) tvs args' Owned res body' inl, SigFun tvs params Owned res (defFip (C.defSort def)))
 
 -- the token parameter of a function with the parameters `ps`, if it has one, and the token in
 -- its body
@@ -139,10 +139,28 @@ elabValDef def
        body <- withTVars tvs (tokenIn Nothing (elabExprAt t (stripTypeLam (C.defExpr def))))
        return (DefVal (toLidar (C.defName def)) tvs AtLoad t body, SigVal tvs t)
 
-importSigs :: [C.Core] -> M.Map Name (Type,Bool,[Mode])
+importSigs :: [C.Core] -> M.Map Name (Type,Bool,[Mode],Fip)
 importSigs cores
-  = M.fromList ([(C.defName d, (C.defType d, isDefFun (C.defSort d), defModes d)) | c <- cores, d <- C.flattenDefGroups (C.coreProgDefs c)]
-                ++ [(C.externalName x, (C.externalType x, True, [paramMode p False | p <- C.externalParams x])) | c <- cores, x@(C.External{}) <- C.coreProgExternals c])
+  = M.fromList ([(C.defName d, (C.defType d, isDefFun (C.defSort d), defModes d, defFip (C.defSort d))) | c <- cores, d <- C.flattenDefGroups (C.coreProgDefs c)]
+                ++ [(C.externalName x, (C.externalType x, True, [paramMode p False | p <- C.externalParams x], elabFip (C.externalFip x))) | c <- cores, x@(C.External{}) <- C.coreProgExternals c])
+
+defFip :: Syntax.DefSort -> Fip
+defFip sort
+  = case sort of
+      Syntax.DefFun _ fip -> elabFip fip
+      _ -> NoFip False
+
+elabFip :: Syntax.Fip -> Fip
+elabFip fip
+  = case fip of
+      Syntax.Fip n    -> Fip (alloc n)
+      Syntax.Fbip n t -> Fbip (alloc n) t
+      Syntax.NoFip t  -> NoFip t
+  where
+    alloc n = case n of
+                Syntax.AllocAtMost i  -> AllocAtMost i
+                Syntax.AllocFinitely  -> AllocFinitely
+                Syntax.AllocUnlimited -> AllocUnlimited
 
 -- The parameter modes of a function: borrowed as Koka infers, and unique for a context that
 -- the body plugs or extends in place.
@@ -161,11 +179,11 @@ paramMode Borrow _     = Borrowed
 paramMode _ True       = Unique
 paramMode _ False      = Owned
 
--- Preserve the same calling convention for definitions and imported call sites.
-withModes :: [Mode] -> Sig -> Sig
-withModes modes sig
+-- Preserve the same calling convention and annotation for definitions and imported call sites.
+withModesAndFip :: [Mode] -> Fip -> Sig -> Sig
+withModesAndFip modes fip sig
   = case sig of
-      SigFun tvs ps q r -> SigFun tvs (withParamModes modes ps) q r
+      SigFun tvs ps q r _ -> SigFun tvs (withParamModes modes ps) q r fip
       _ -> sig
 
 withParamModes :: [Mode] -> [(Mode,VType)] -> [(Mode,VType)]
@@ -173,7 +191,7 @@ withParamModes modes ps = [(m,t) | ((_,t),m) <- zip ps (modes ++ repeat Owned)]
 
 typeSig :: Newtypes -> Bool -> Name -> Type -> Bool -> Tr Sig
 typeSig nt isExt n tp isFun
-  | isFun     = (\(tvs,args,res) -> SigFun tvs args Owned res) <$> funSigOf nt isExt n tp
+  | isFun     = (\(tvs,args,res) -> SigFun tvs args Owned res (NoFip False)) <$> funSigOf nt isExt n tp
   | otherwise = uncurry SigVal <$> elabScheme nt tp
 
 -- The IR type of the function `n` (an external if `isExt`) of the Koka type `tp`:
@@ -425,7 +443,7 @@ mayBeDummy expr
                               | S.member g (envLocals e), Just t <- M.lookup g (envBinders e) -> return (resultYields t)
                               | not (S.member g (envLocals e)), Just sig <- M.lookup g (envSigs e)
                               -> return (case sig of
-                                           SigFun _ _ _ r -> yields r
+                                           SigFun _ _ _ r _ -> yields r
                                            SigVal _ t -> resultYields t
                                            _ -> False)
                             _ -> resultYields <$> vt (typeOf f)   -- also a local bound in the expression
@@ -484,7 +502,7 @@ usesToken en expr
                      (Just (TName g _,_),_)
                        | S.member g (envLocals en) -> maybe False takes (M.lookup g (envBinders en))
                        | otherwise -> case M.lookup g (envSigs en) of
-                                        Just (SigFun _ ps _ _) -> snd (tokenParam ps)
+                                        Just (SigFun _ ps _ _ _) -> snd (tokenParam ps)
                                         Just (SigVal _ t) -> takes t
                                         _ -> False
                      _ -> False
@@ -562,7 +580,7 @@ elabApp f args resTp
 elabApp f args resTp
   = do mbsig <- globalOf f
        case mbsig of
-         Just (g,sig@(SigFun _ ps _ _),gtp,tys)
+         Just (g,sig@(SigFun _ ps _ _ _),gtp,tys)
            -> do (tysD,params,res) <- instFun g sig gtp tys
                  e <- env
                  let copies = [m == Unique && captured e arg | ((m,_),arg) <- zip ps args] ++ repeat False
@@ -605,7 +623,7 @@ ownResult expr t
     isJoin g = case splitTypeApp g of
                  (Just (TName j _,_),_) -> isJoinName j
                  _ -> False
-    sigArity (SigFun _ ps _ _) = length (fst (tokenParam ps))
+    sigArity (SigFun _ ps _ _ _) = length (fst (tokenParam ps))
     sigArity _ = -1
 
 globalOf :: C.Expr -> E (Maybe (Name,Sig,Type,[Type]))
@@ -635,7 +653,7 @@ isFunInfo (C.InfoExternal _) = True
 isFunInfo _                  = False
 
 instFun :: Name -> Sig -> Type -> [Type] -> E ([AType],[VType],VType)
-instFun g (SigFun tvs params _ res) gtp tys
+instFun g (SigFun tvs params _ res _) gtp tys
   = do e <- env
        tys' <- instArgs gtp tys
        useA <- tr (funTypeOf (envNT e) (S.member g (envExterns e)) g gtp)
@@ -900,11 +918,11 @@ elabNamed e x tp info tys
                  return (k . ki,w)
          else do sig <- globalSig x tp info
                  case sig of
-                   SigFun tvs ps _ r -> do (tysD,params,res) <- instFun x sig tp tys
-                                           let a = AFun [(Owned,p) | p <- params] res
-                                           f <- if any ((/= Owned) . fst) ps then Ptr a <$> etaOwned x tysD params res
-                                                                             else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
-                                           coerceInst (VPtr a) expect f
+                   SigFun tvs ps _ r _ -> do (tysD,params,res) <- instFun x sig tp tys
+                                             let a = AFun [(Owned,p) | p <- params] res
+                                             f <- if any ((/= Owned) . fst) ps then Ptr a <$> etaOwned x tysD params res
+                                                                               else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
+                                             coerceInst (VPtr a) expect f
                    SigVal _ _     -> do (tysD,t) <- instVal x sig tp tys
                                         y <- fresh "g"
                                         (k,w) <- coerceInst t expect (Var y)

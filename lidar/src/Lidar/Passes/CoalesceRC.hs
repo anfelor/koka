@@ -50,6 +50,6 @@ coalesceRCProgram prog = prog{ progDefs = [d{ defBody = block (defBody d) } | d 
     straight rhs = case rhs of
       Ret{} -> True
       App{} -> True
-      Call f _ _ | Just (SigFun _ ps _ _) <- M.lookup f (progSigs prog) ->
+      Call f _ _ | Just (SigFun _ ps _ _ _) <- M.lookup f (progSigs prog) ->
         all ((== Owned) . fst) ps
       _ -> False

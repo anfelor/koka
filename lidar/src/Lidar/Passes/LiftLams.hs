@@ -40,7 +40,7 @@ liftLamsProgram prog
   where
     results = map (liftDef (progSigs prog)) (progDefs prog)
     lifted = concatMap snd results
-    sigOf d = SigFun (defParams d) [(m,t) | (_,m,t) <- defArgs d] (defResMode d) (defRes d)
+    sigOf d = SigFun (defParams d) [(m,t) | (_,m,t) <- defArgs d] (defResMode d) (defRes d) (NoFip False)
 
 -- a definition with its lambdas lifted, and the functions of those lambdas
 liftDef :: Sigs -> Def -> (Def,[Def])
@@ -80,7 +80,7 @@ liftDef sigs def
     eta ps e
       = case e of
           Call h tys vs | vs == [Var x | (x,_,_) <- ps]
-                        , Just (SigFun tvs qs Owned r) <- M.lookup h sigs, all ((== Owned) . fst) qs
+                        , Just (SigFun tvs qs Owned r _) <- M.lookup h sigs, all ((== Owned) . fst) qs
             -> Just (h, forallA tvs (AFun qs r), tys)
           _ -> Nothing
 

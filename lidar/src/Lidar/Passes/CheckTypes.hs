@@ -61,7 +61,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
   where
     vars = map (VPtr . AVar)
     sig s = case s of
-      SigFun vs ps _ r -> vars vs ++ (r : map snd ps)
+      SigFun vs ps _ r _ -> vars vs ++ (r : map snd ps)
       SigVal vs t -> vars vs ++ [t]
       SigCon vs ts _ -> vars vs ++ ts
     body b = case b of

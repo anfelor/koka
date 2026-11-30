@@ -9,7 +9,6 @@
 
 module Backend.Typed.Typed( typedFromCore ) where
 
-import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.List( isPrefixOf )
 import Common.Failure( assertion )
@@ -20,7 +19,7 @@ import qualified Common.Syntax as Syntax
 import Kind.Newtypes
 import Type.Type( splitFunScheme, splitFunType, expandSyn, isTypeTotal )
 import qualified Core.Core as C
-import Lidar( Name, Program(..), Foreign, Fip(..), FipAlloc(..), Options(..), checkTypes, lowerProgram )
+import Lidar( Name, Program(..), Foreign, Options(..), checkTypes, lowerProgram )
 import Backend.Typed.LidarName( toLidar, lidarNamesAgree )
 import Backend.Typed.Elab.Match( matchCore )
 import Backend.Typed.Elab.FromCore( elabProgram )
@@ -36,7 +35,6 @@ typedFromCore enableReuse checkAll nt ffi imports uniq core
         opts                   = Options{ optReuse     = enableReuse
                                         , optPeephole  = null elabErrs
                                         , optLazies    = lazyFuns nt (progTypes eprog)
-                                        , optFips      = fipsOf (core:imports)
                                         , optRecGroups = groupsOf core
                                         , optCheckBetween = checkAll
                                         , optFoldable  = const False
@@ -49,24 +47,6 @@ typedFromCore enableReuse checkAll nt ffi imports uniq core
     label l msgs = [(l,msg) | msg <- msgs]
     -- as in Koka's own checker, the FIP annotations of `std/core/debug` are trusted
     trusted (l,_) = C.coreProgName core == nameCoreDebug && "fip " `isPrefixOf` l
-
--- the FIP annotations of the functions
-fipsOf :: [C.Core] -> M.Map Name Fip
-fipsOf cores
-  = M.fromList ([(toLidar (C.defName d), elabFip fip) | c <- cores, d <- C.flattenDefGroups (C.coreProgDefs c), Syntax.DefFun _ fip <- [C.defSort d]]
-                ++ [(toLidar (C.externalName x), elabFip (C.externalFip x)) | c <- cores, x@(C.External{}) <- C.coreProgExternals c])
-
-elabFip :: Syntax.Fip -> Fip
-elabFip fip
-  = case fip of
-      Syntax.Fip n    -> Fip (alloc n)
-      Syntax.Fbip n t -> Fbip (alloc n) t
-      Syntax.NoFip t  -> NoFip t
-  where
-    alloc n = case n of
-                Syntax.AllocAtMost i  -> AllocAtMost i
-                Syntax.AllocFinitely  -> AllocFinitely
-                Syntax.AllocUnlimited -> AllocUnlimited
 
 -- The functions whose calls `Passes.Closed` can initialise on demand: those whose type is total
 -- (not `div`), with total function parameters, unlike `unsafe-total` and `delay`, which run

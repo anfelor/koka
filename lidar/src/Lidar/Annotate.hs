@@ -265,7 +265,7 @@ synthA :: Ctx -> AVal -> Maybe (AType, An AVal)
 synthA c val
   = case val of
       Fun f -> case M.lookup f (envSigs (ctxEnv c)) of
-                 Just (SigFun tvs ps _ r) -> done (forallA tvs (AFun ps r))
+                 Just (SigFun tvs ps _ r _) -> done (forallA tvs (AFun ps r))
                  _ -> Nothing
       UnitA -> done AUnit
       Constant k -> done (APrim (constPrim k))

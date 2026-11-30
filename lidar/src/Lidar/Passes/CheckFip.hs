@@ -50,7 +50,7 @@ import Lidar.Syntax
 import Lidar.Traversal( descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, within )
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( trivialTy )
-import Lidar.Env( Env, envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
+import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
 import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma )
 
 -- The allocations of the most allocating path; whether there are allocations, calls to the
@@ -74,9 +74,8 @@ alternatives = foldr alt mempty
 allocation :: Cost
 allocation = mempty{ cAlloc = AllocAtMost 1, cAllocs = True }
 
--- the definition under check: its annotation, its recursive group, the annotations of all
--- functions, and its borrowed parameters
-data Info = Info{ iFip :: Fip, iGroup :: S.Set Name, iFips :: M.Map Name Fip, iBorrowed :: [Path] }
+-- the definition under check: its annotation, its recursive group, and its borrowed parameters
+data Info = Info{ iFip :: Fip, iGroup :: S.Set Name, iBorrowed :: [Path] }
 
 -- a join point in scope: its instance, parameters, body, and the environment of its
 -- definition; or a recursive join point in its own body
@@ -94,12 +93,12 @@ type F a = M FEnv FS a
 
 -- the messages for the definitions with a `fip`, `fbip` or `tail` annotation; `groups` gives
 -- the recursive group of each definition
-checkFip :: M.Map Name Fip -> M.Map Name (S.Set Name) -> Program -> [String]
-checkFip fips groups prog
-  = concat [checkDef d fip | d@DefFun{} <- progDefs prog, Just fip <- [M.lookup (defName d) fips], not (isFipTop fip)]
+checkFip :: M.Map Name (S.Set Name) -> Program -> [String]
+checkFip groups prog
+  = concat [checkDef d fip | d@DefFun{} <- progDefs prog, let fip = fipOf (progSigs prog) (defName d), not (isFipTop fip)]
   where
     checkDef d fip
-      = let info = Info fip (M.findWithDefault S.empty (defName d) groups) fips [x | (x,Borrowed,_) <- defArgs d]
+      = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [x | (x,Borrowed,_) <- defArgs d]
             fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty True
             label msg = show (defName d) ++ ": " ++ show fip ++ " fun: " ++ msg
         in case runM (fipE (defBody d)) fenv (FS 0 M.empty []) of
@@ -374,12 +373,11 @@ call f
        tl <- asks fTail
        let self = S.member f (iGroup info)
        when (self && not tl) (require mayRecurse ("non-tail call to a (mutually) recursive function: " ++ show f))
-       case M.lookup f (iFips info) of
-         Nothing -> do warn ("no fip information for the function " ++ show f)
-                       return mempty
-         Just fip | callable fip (iFip info) -> return (credits fip){ cSelf = self }
-                  | otherwise -> do warn ("calling a non-fip function: " ++ show f)
-                                    return mempty
+       fip <- asks (\fe -> fipOf (envSigs (fEnv fe)) f)
+       if callable fip (iFip info)
+         then return (credits fip){ cSelf = self }
+         else do warn ("calling a non-fip function: " ++ show f)
+                 return mempty
   where
     credits fip = case fip of
                     Fip n    -> mempty{ cAlloc = n }

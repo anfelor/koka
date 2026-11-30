@@ -60,13 +60,14 @@ import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, fr
 loopWorkerName :: Name -> Name
 loopWorkerName = makeHiddenName "loop"
 
-tailRecProgram :: M.Map Name Fip -> Program -> Program
-tailRecProgram fips prog
-  = prog{ progSigs = M.union (M.fromList [(defName w,sigOf w) | (w,_) <- mutuals]) (progSigs prog)
+tailRecProgram :: Program -> Program
+tailRecProgram prog
+  = prog{ progSigs = M.union (M.fromList [(defName w,sigOf w (fipOf sigs (defName v))) | (w,v:_) <- mutuals]) sigs
         , progDefs = concatMap place (progDefs prog) }
   where
+    sigs = progSigs prog
     funs = M.fromList [(defName d,d) | d <- progDefs prog, sharesLoops d]
-    groups = [ds | CyclicSCC scc@(_:_:_) <- stronglyConnComp [(d,defName d,mutualCalls fips funs d) | d <- M.elems funs]
+    groups = [ds | CyclicSCC scc@(_:_:_) <- stronglyConnComp [(d,defName d,mutualCalls sigs funs d) | d <- M.elems funs]
                  , let ds = [d | d <- progDefs prog, defName d `elem` map defName scc]   -- in program order
                        tvs = concatMap defParams ds
                  , length tvs == length (nub tvs), length (nub [m | d <- ds, (_,m,_) <- defArgs d]) <= 1]
@@ -74,7 +75,8 @@ tailRecProgram fips prog
     workers = M.fromList [(defName (head vs),w) | (w,vs) <- mutuals]
     wrappers = M.fromList [(defName v,v) | (_,vs) <- mutuals, v <- vs]
     place d = maybeToList (M.lookup (defName d) workers) ++ [M.findWithDefault (tailRecDef d) (defName d) wrappers]
-    sigOf w = SigFun (defParams w) [(m,t) | (_,m,t) <- defArgs w] (defResMode w) (defRes w)
+    -- the worker has the annotation of its group
+    sigOf w fip = SigFun (defParams w) [(m,t) | (_,m,t) <- defArgs w] (defResMode w) (defRes w) fip
 
 tailRecDef :: Def -> Def
 tailRecDef def
@@ -112,11 +114,11 @@ sharesLoops d
 
 -- the functions that a function calls in tail position, if they can share a worker: with the
 -- same result up to a renaming of its type parameters, which the call passes unchanged
-mutualCalls :: M.Map Name Fip -> M.Map Name Def -> Def -> [Name]
-mutualCalls fips funs d
+mutualCalls :: Sigs -> M.Map Name Def -> Def -> [Name]
+mutualCalls sigs funs d
   = nub [g | (g,tys) <- getConst (tailCallsM (\g tys _ -> Const [(g,tys)]) (defBody d))
            , Just e <- [M.lookup g funs], length tys == length (defParams e)
-           , M.lookup g fips == M.lookup (defName d) fips, defResMode e == defResMode d
+           , fipOf sigs g == fipOf sigs (defName d), defResMode e == defResMode d
            , Just _ <- [renaming (defRes e) (defRes d)]
            , alphaEq (inst (defParams e) tys (defRes e)) (defRes d)]
 

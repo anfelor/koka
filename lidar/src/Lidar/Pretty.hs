@@ -45,7 +45,7 @@ instance Pretty Ty      where pretty = prettyT fullPath
 instance Pretty AVal    where pretty = prettyAVal fullPath
 instance Pretty VVal    where pretty = prettyVal fullPath
 instance Pretty VExpr   where pretty = prettyExpr fullPath
-instance Pretty Def     where pretty = prettyDef fullPath
+instance Pretty Def     where pretty = prettyDef fullPath (NoFip False)
 instance Pretty Program where pretty = prettyProgram
 
 -- renders a document; the printer chooses no layouts, so the width does not matter
@@ -365,10 +365,15 @@ inline :: DefInline -> Doc ann
 inline InlineAuto = emptyDoc
 inline inl        = viaShow inl <> space   -- `inline` or `noinline`
 
-prettyDef :: PP ann -> Def -> Doc ann
-prettyDef pp def
+-- an annotation, before `fun` as in Koka
+fipDoc :: Fip -> Doc ann
+fipDoc fip = if isFipTop fip then emptyDoc else viaShow fip <> space
+
+-- a definition, with the annotation of a function
+prettyDef :: PP ann -> Fip -> Def -> Doc ann
+prettyDef pp fip def
   = case def of
-      DefFun f vs ps q r e inl -> inline inl <> "fun" <+> nm f <> tyParams vs <> params pp ps <+> colon <+> mode q <> prettyV pp r <+> "=" `body` e
+      DefFun f vs ps q r e inl -> inline inl <> fipDoc fip <> "fun" <+> nm f <> tyParams vs <> params pp ps <+> colon <+> mode q <> prettyV pp r <+> "=" `body` e
       DefVal x vs ini t e      -> (if ini == OnDemand then "ondemand val" else "val") <+> nm x <> tyParams vs <+> colon <+> prettyV pp t <+> "=" `body` e
   where
     hd `body` e = vsep [hd, indent 2 (prettyExpr pp e)]
@@ -418,7 +423,7 @@ prettyTypeDef (TypeDef n vs body labels)
 prettySig :: Name -> Sig -> Doc ann
 prettySig n sig
   = case sig of
-      SigFun vs ps q r -> "fun" <+> nm n <> tyParams vs <> parens (commaSep [mode m <> prettyV fullPath t | (m,t) <- ps])
+      SigFun vs ps q r fip -> fipDoc fip <> "fun" <+> nm n <> tyParams vs <> parens (commaSep [mode m <> prettyV fullPath t | (m,t) <- ps])
                           <+> colon <+> mode q <> prettyV fullPath r
       SigVal vs t      -> "val" <+> nm n <> tyParams vs <+> colon <+> prettyV fullPath t
       SigCon vs ts t   -> "con" <+> nm n <> tyParams vs <> parens (commaSep (map (prettyV fullPath) ts))
@@ -448,7 +453,7 @@ prettyProgram prog
                , [prettyTypeDef d | d <- M.elems (progTypes prog), local (tdefName d)]
                , [prettySig n s | (n,s) <- M.toList (progSigs prog), local n, not (S.member n defined)]
                , [prettyExtern n x | (n,x) <- M.toList (progExterns prog), local n]
-               , [prettyDef (defPaths fields d) d | d <- progDefs prog] ]
+               , [prettyDef (defPaths fields d) (fipOf (progSigs prog) (defName d)) d | d <- progDefs prog] ]
     local n = qualifier n == progName prog
     defined = S.fromList (map defName (progDefs prog))
     fields = fieldsOf (progTypes prog)

@@ -1223,7 +1223,7 @@ parallelAssign params args
 callSig :: Ctx -> Name -> [AType] -> G ([VType],VType)
 callSig cx f tys
   = case M.lookup f (envSigs (cxEnv cx)) of
-      Just (SigFun tvs ps _ r) -> return (map (inst tvs tys . snd) ps, inst tvs tys r)
+      Just (SigFun tvs ps _ r _) -> return (map (inst tvs tys . snd) ps, inst tvs tys r)
       _ -> failG ("unknown function " ++ show f)
 
 genExtern :: Ctx -> Dest -> Name -> [AType] -> [VVal] -> Extern -> G [Doc]
@@ -1318,7 +1318,7 @@ onceHelpers = vcat
 genWrapper :: Env -> CEnv -> Name -> G (Doc,Doc)
 genWrapper env cenv f
   = case M.lookup f (envSigs env) of
-      Just (SigFun tvs ps _ r)
+      Just (SigFun tvs ps _ r _)
         -> do let xs  = [root (newHiddenName ("p" ++ show i)) | i <- [0..length ps - 1]]
                   (cps,tokens) = erased [(x,t) | (x,(_,t)) <- zip xs ps]
               pcts <- mapM (ctype . snd) cps

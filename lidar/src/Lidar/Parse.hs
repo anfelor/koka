@@ -708,7 +708,7 @@ memoizeP = do c <- atomValP
 -- Programs
 --------------------------------------------------------------------------
 
-data Item = IType TypeDef | ISig Name Sig | IExtern Name Extern | IForeign String String | IDef Def
+data Item = IType TypeDef | ISig Name Sig | IExtern Name Extern | IForeign String String | IDef Fip Def
 
 -- Parses a program, given the imported datatypes, signatures and externals. Its datatypes,
 -- signatures and externals include them.
@@ -716,21 +716,21 @@ parseProgram :: TypeDefs -> Sigs -> Externs -> String -> Either String Program
 parseProgram types sigs externs src
   = do toks <- lexTokens src
        (m,items) <- either (Left . show) Right (runParser programP st0 "" toks)
-       let defs = [d | IDef d <- items]
+       let defs = [d | IDef _ d <- items]
            code k = [c | IForeign k' c <- items, k' == k]
        return Program{ progName = m
                      , progTypes = M.union (M.fromList [(tdefName d, d) | IType d <- items]) types
-                     , progSigs = M.unions [M.fromList [(n,s) | ISig n s <- items], M.fromList [(defName d, sigOf d) | d <- defs], sigs]
+                     , progSigs = M.unions [M.fromList [(n,s) | ISig n s <- items], M.fromList [(defName d, sigOf fip d) | IDef fip d <- items], sigs]
                      , progExterns = M.union (M.fromList [(n,x) | IExtern n x <- items]) externs
                      , progForeign = Foreign (code "header") (code "end") (code "source")
                      , progDefs = defs }
   where
     st0 = PState (M.unionsWith (++) (map (consOf False) (M.elems types))) M.empty
 
-sigOf :: Def -> Sig
-sigOf def
+sigOf :: Fip -> Def -> Sig
+sigOf fip def
   = case def of
-      DefFun _ tvs ps q r _ _ -> SigFun tvs [(m,t) | (_,m,t) <- ps] q r
+      DefFun _ tvs ps q r _ _ -> SigFun tvs [(m,t) | (_,m,t) <- ps] q r fip
       DefVal _ tvs _ t _ -> SigVal tvs t
 
 programP :: P (Name,[Item])
@@ -746,6 +746,7 @@ itemP = do modifyState (\st -> st{ psBinders = M.empty })
 
 funP :: P Item
 funP = do inl <- option InlineAuto ((InlineAlways <$ kw "inline") <|> (InlineNever <$ kw "noinline"))
+          fip <- fipP
           kw "fun"
           n <- globalName <$> nameP
           tvs <- tyParamsP
@@ -753,13 +754,23 @@ funP = do inl <- option InlineAuto ((InlineAlways <$ kw "inline") <|> (InlineNev
           sym ":"
           q <- modeP
           r <- vP
-          (do sym "="; args <- mapM named ps; e <- exprP; return (IDef (DefFun n tvs args q r e inl)))
+          (do sym "="; args <- mapM named ps; e <- exprP; return (IDef fip (DefFun n tvs args q r e inl)))
             <|> (do when (inl /= InlineAuto) (fail ("a " ++ show inl ++ " function without a body"))
-                    ts <- mapM unnamed ps; return (ISig n (SigFun tvs ts q r)))
+                    ts <- mapM unnamed ps; return (ISig n (SigFun tvs ts q r fip)))
   where
     param = do m <- modeP; mx <- optionMaybe (try (pathP <* sym ":")); t <- vP; x <- traverse rootBinder mx; return (m,x,t)
     named (m,mx,t) = maybe (fail "a parameter without a name") (\x -> return (x,m,t)) mx
     unnamed (m,mx,t) = maybe (return (m,t)) (const (fail "a named parameter of a function without a body")) mx
+
+-- an annotation as `Show Fip` prints it (`tail` is no keyword, as it is a common name)
+fipP :: P Fip
+fipP = do t <- option False (True <$ kw "tail")
+          option (NoFip t) ((Fip <$> (kw "fip" *> allocP)) <|> ((`Fbip` t) <$> (kw "fbip" *> allocP)))
+  where
+    allocP = option (AllocAtMost 0) (do sym "("
+                                        n <- choice [AllocAtMost <$> intP, AllocFinitely <$ kw "n", AllocUnlimited <$ kw "inf"]
+                                        sym ")"
+                                        return n)
 
 valDefP :: P Item
 valDefP = do ini <- option AtLoad (OnDemand <$ kw "ondemand")
@@ -768,7 +779,7 @@ valDefP = do ini <- option AtLoad (OnDemand <$ kw "ondemand")
              tvs <- tyParamsP
              sym ":"
              t <- vP
-             (do sym "="; e <- exprP; return (IDef (DefVal n tvs ini t e)))
+             (do sym "="; e <- exprP; return (IDef (NoFip False) (DefVal n tvs ini t e)))
                <|> (do when (ini == OnDemand) (fail "an on-demand value without a body")
                        return (ISig n (SigVal tvs t)))
 
