@@ -131,10 +131,6 @@ tests expr
 unreachable :: Type -> Expr
 unreachable tp = Var (TName nameUnreachable tp) InfoNone
 
-isUnreachable :: Expr -> Bool
-isUnreachable (Var x _) = getName x == nameUnreachable
-isUnreachable _         = False
-
 joinBranch :: Branch -> Unique ([DefGroup],Row)
 joinBranch (Branch pats guards)
   = do (joins,guards') <- unzip <$> mapM (joinGuard (concatMap patExistentials pats)) guards
@@ -259,13 +255,12 @@ specialize env xs i rows p@(PatLit _)
        return (Branch [p] [Guard exprTrue body])
 specialize _ _ _ _ _ = error "Backend.Typed.Elab.Match.specialize: unexpected pattern"
 
--- without default rows the constructors are complete unless the rows are followed by a fallback
+-- the constructors that are left out fail. They can be unreachable: the rows after a guard
+-- (the fallback of `matchRows`) need not be exhaustive, as they are only matched where it fails.
 defaultBranch :: Env -> [TName] -> Int -> [Row] -> Unique [Branch]
 defaultBranch env xs i rows
-  = case [(bs,dropAt i ps,gs) | (bs,ps,gs) <- rows, not (isRefutable (ps !! i))] of
-      [] | isUnreachable (envFailure env) -> return []
-      rows' -> do body <- compile env (dropAt i xs) rows'
-                  return [Branch [PatWild] [Guard exprTrue body]]
+  = do body <- compile env (dropAt i xs) [(bs,dropAt i ps,gs) | (bs,ps,gs) <- rows, not (isRefutable (ps !! i))]
+       return [Branch [PatWild] [Guard exprTrue body]]
 
 complete :: Newtypes -> [Pattern] -> Bool
 complete nt heads@(PatCon{ patConInfo = info } : _)
