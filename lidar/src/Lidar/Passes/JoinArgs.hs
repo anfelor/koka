@@ -54,7 +54,7 @@ import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
-import Lidar.Traversal( bindersE, descendAll, descendE, fvV, jumpArgs, lamsV, within )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, jumpArgs, lamsV, within )
 import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope, bindScope, defScope, scopeOf, substEIn, substJump, valueAt )
 
 joinArgsProgram :: Program -> Program
@@ -129,9 +129,12 @@ jaE decl outer scope expr
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
                join = Join j tvs ps' body (substJump j (\ts -> Jump j ts . kept ys) e2')
            in foldr (\(y,p,i) -> Proj (Var p) i y) join hoisted
-      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl (M.keysSet scope) (bindScope expr [x | (x,_,_) <- ps] scope) e)))
+      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl (M.keysSet scope) (lamScope ps e) e)))
                                  (\xs e -> Identity (jaE decl outer (bindScope expr xs scope) e)) expr)
   where
+    -- only the captures are in scope in the body of a lambda (`[lam]`): substitution must not
+    -- reuse the outer fields of a captured variable that the body destructures itself
+    lamScope ps e = M.union (scopeOf [x | (x,_,_) <- ps]) (M.restrictKeys scope (fvE e))
     capturable y = not (belowAny (dPersistent decl) y)
     -- the descendants of a path follow it in the order of paths
     fieldsOutside y = maybe False (`within` y) (S.lookupGT y outer)
