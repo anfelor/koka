@@ -35,7 +35,6 @@ typedFromCore enableReuse checkAll nt ffi imports uniq core
         opts                   = Options{ optReuse     = enableReuse
                                         , optPeephole  = null elabErrs
                                         , optLazies    = lazyFuns nt (progTypes eprog)
-                                        , optRecGroups = groupsOf core
                                         , optCheckBetween = checkAll
                                         , optFoldable  = const False
                                         , optExtractable = (`S.member` extractable) }
@@ -70,8 +69,3 @@ extractableOf cores
     isVal sort = case sort of
                    Syntax.DefVal -> True
                    _ -> False
-
--- the recursive groups of the module
-groupsOf :: C.Core -> [S.Set Name]
-groupsOf core
-  = [S.fromList (map (toLidar . C.defName) ds) | C.DefRec ds <- C.coreProgDefs core]

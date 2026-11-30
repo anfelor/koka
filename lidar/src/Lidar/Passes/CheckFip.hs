@@ -26,11 +26,15 @@
     owned closure deallocate.
   - A `dup` shares a value and prevents its reuse, except for a borrowed function: the IR
     has no borrowed application, so applying it duplicates it first.
-  - A call to the recursive group outside of a tail position uses stack. A join point runs
-    in the position of its definition. A jump to a recursive join point in its body is a tail
-    call to the recursive group. Unlike in the frontend, a call whose continuation only
-    destructures values and builds the result from them is not in a tail position: TRMC has
-    already turned the calls in constructor contexts into tail calls.
+  - A call to the recursive group uses stack, in a tail position or not: only a jump to a
+    recursive join point in its body becomes a loop (TailRec has made join points of the
+    tail calls it could). The recursive group of a definition is its strongly connected
+    component in the graph of references between definitions (`recGroups`).
+  - A static closure `Fun h` allocates nothing, but may be called any number of times. As in
+    the frontend for a function passed as an argument, the annotation of `h` must be
+    subsumed by that of the definition, `h` must not allocate unless the definition may
+    allocate without limit, and it must not be in the recursive group unless the definition
+    may recurse.
 
   As in the frontend, `int` is assumed small (it is neither shared nor freed), and literals,
   scalars and globals are not counted. The frontend checks a function before its monadic
@@ -49,7 +53,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, within )
 import Lidar.Pretty( ppr )
-import Lidar.Passes.Common( trivialTy )
+import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
 import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma )
 
@@ -84,22 +88,22 @@ data JoinPt = JoinPt Int [(Path,Mode,VType)] VExpr FEnv | Loop
 -- `fFull`: the credits that are full besides those of a full type;
 -- `fFailing`: the join points whose bodies fail
 data FEnv = FEnv{ fInfo :: Info, fEnv :: Env, fGamma :: Gamma, fFull :: S.Set Path
-                , fJoins :: M.Map Name JoinPt, fFailing :: S.Set Name, fTail :: Bool }
+                , fJoins :: M.Map Name JoinPt, fFailing :: S.Set Name }
 
 -- `fsRuns`: the results of the join point bodies, for each instance and the fullness of its arguments
 data FS = FS{ fsUniq :: Int, fsRuns :: M.Map (Int,[Bool]) (Cost,Bool), fsMsgs :: [String] }
 
 type F a = M FEnv FS a
 
--- the messages for the definitions with a `fip`, `fbip` or `tail` annotation; `groups` gives
--- the recursive group of each definition
-checkFip :: M.Map Name (S.Set Name) -> Program -> [String]
-checkFip groups prog
+-- the messages for the definitions with a `fip`, `fbip` or `tail` annotation
+checkFip :: Program -> [String]
+checkFip prog
   = concat [checkDef d fip | d@DefFun{} <- progDefs prog, let fip = fipOf (progSigs prog) (defName d), not (isFipTop fip)]
   where
+    groups = recGroups prog
     checkDef d fip
       = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [x | (x,Borrowed,_) <- defArgs d]
-            fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty True
+            fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty
             label msg = show (defName d) ++ ": " ++ show fip ++ " fun: " ++ msg
         in case runM (fipE (defBody d)) fenv (FS 0 M.empty []) of
              Right ((cost,_),st) -> map label (nub (fsMsgs st) ++ allocMsg fip cost)
@@ -157,9 +161,6 @@ bind bs = local (\fe -> fe{ fGamma = bindAll bs (fGamma fe) })
 
 withFull :: [Path] -> F a -> F a
 withFull rs = local (\fe -> fe{ fFull = S.union (S.fromList rs) (fFull fe) })
-
-nonTail :: F a -> F a
-nonTail = local (\fe -> fe{ fTail = False })
 
 typeOfVar :: Path -> F Ty
 typeOfVar x = asks fGamma >>= liftE . flip inferVar x
@@ -225,7 +226,7 @@ fipE expr
       -- the yielding branch is not taken
       IfYielding _ _ (k,e2) -> bind [(k,V VToken)] (fipE e2)
       Let x t e1 e2
-        -> do (c1,full) <- nonTail (fipE e1)
+        -> do (c1,full) <- fipE e1
               (c2,full') <- bind [(x,V t)] (withFull [x | full] (fipE e2))
               return (c1 <> c2,full')
       Call f _ vs
@@ -291,8 +292,8 @@ fipE expr
               let enter fe = fe{ fJoins = M.insert j (JoinPt i ps e1 fe) (fJoins fe)
                                , fFailing = if fails failing e1 then S.insert j failing else failing }
               local enter (fipE e2)
-      -- the bodies are closed, and a jump to the group in a body is a tail call to the
-      -- recursive group (their parameters are those of the functions they were made from);
+      -- the bodies are closed, and a jump to the group in a body is a loop (their parameters
+      -- are those of the functions they were made from);
       -- each body runs from the jumps that enter it
       JoinRec _ ds e
         -> do is <- mapM (const (state (\s -> (fsUniq s, s{ fsUniq = fsUniq s + 1 })))) ds
@@ -370,10 +371,9 @@ jump j vs
 call :: Name -> F Cost
 call f
   = do info <- asks fInfo
-       tl <- asks fTail
        let self = S.member f (iGroup info)
-       when (self && not tl) (require mayRecurse ("non-tail call to a (mutually) recursive function: " ++ show f))
-       fip <- asks (\fe -> fipOf (envSigs (fEnv fe)) f)
+       when self (require mayRecurse ("call to a (mutually) recursive function: " ++ show f))
+       fip <- annotation f
        if callable fip (iFip info)
          then return (credits fip){ cSelf = self }
          else do warn ("calling a non-fip function: " ++ show f)
@@ -404,9 +404,28 @@ fipA ptr val
       InjA _ _ a -> fipA ptr a
       InjLazy _ _ a -> fipA ptr a
       OpenCon _ _ ws -> (<> allocation) . mconcat <$> mapM fipV ws
+      Fun h -> do closure h
+                  return mempty
       Lam ps _ e -> do require mayAlloc "allocating a lambda expression"
-                       let enter fe = fe{ fGamma = bindAll [(x,V t) | (x,_,t) <- ps] (fGamma fe), fJoins = M.empty, fTail = False }
+                       let enter fe = fe{ fGamma = bindAll [(x,V t) | (x,_,t) <- ps] (fGamma fe), fJoins = M.empty }
                        fst <$> local enter (fipE e)
       _ -> mconcat <$> sequence (getConst (descendA (const (Const [])) (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) val))
   where
     boxing = maybe allocation (\a -> allocation{ cBoxed = S.singleton (ppr (A a)) }) ptr
+
+-- a function passed as a static closure
+closure :: Name -> F ()
+closure h
+  = do info <- asks fInfo
+       fip <- annotation h
+       unless (fipSubsumes (iFip info) fip)
+         (warn ("the function " ++ show h ++ " is passed as a closure, but is " ++ annotated fip))
+       unless (fipAlloc fip == AllocAtMost 0)
+         (require mayAlloc ("the function " ++ show h ++ " is passed as a closure and may be called an unlimited number of times, but allocates"))
+       when (S.member h (iGroup info))
+         (require mayRecurse ("the (mutually) recursive function " ++ show h ++ " is passed as a closure"))
+  where
+    annotated fip = if isFipTop fip then "not annotated" else "annotated as " ++ show fip
+
+annotation :: Name -> F Fip
+annotation f = asks (\fe -> fipOf (envSigs (fEnv fe)) f)

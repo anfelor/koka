@@ -1146,6 +1146,18 @@ isFipTop :: Fip -> Bool
 isFipTop (NoFip False) = True
 isFipTop _             = False
 
+-- `fipSubsumes f1 f2`: a function annotated with f2 may stand for one annotated with f1
+-- (as `Common.Syntax.fipSubsumes`)
+fipSubsumes :: Fip -> Fip -> Bool
+fipSubsumes f1 f2
+  = case (f1,f2) of
+      (NoFip _, Fip _)         -> True
+      (NoFip t1, _)            -> not t1 || fipTail f2
+      (Fbip a1 t1, Fbip a2 t2) -> a1 >= a2 && (not t1 || t2)
+      (Fbip a1 _, Fip a2)      -> a1 >= a2
+      (Fip a1, Fip a2)         -> a1 >= a2
+      _                        -> False
+
 -- signatures Σ
 data Sig = SigFun [TVar] [(Mode,VType)] Mode VType Fip  -- f : ∀ā. (q̄ V̄) -> q W, with its annotation
          | SigVal [TVar] VType                          -- x : ∀ā. V

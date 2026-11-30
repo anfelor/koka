@@ -15,6 +15,7 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
 import Data.List( sortOn )
+import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
@@ -25,6 +26,13 @@ import Lidar.Env( Env(..), M, dataBody, ask, local )
 import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, lockGamma )
 import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
+
+-- the recursive group of each definition: its strongly connected component in the graph of
+-- the globals that definitions refer to
+recGroups :: Program -> M.Map Name (S.Set Name)
+recGroups prog
+  = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globalsE (defBody d))) | d <- progDefs prog]
+                           , let group = S.fromList (map defName (flattenSCC scc)), f <- S.toList group ]
 
 -- the modes of the parameters of a call with n arguments
 paramModes :: Env -> Name -> Int -> [Mode]

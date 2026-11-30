@@ -38,7 +38,7 @@
   to fᵢ stay calls of its wrapper, which is `inline` (even if fᵢ is `noinline`): C generation
   defines it in the header, where the C compiler can inline it into its callers.
 -}
-module Lidar.Passes.TailRec( tailRecProgram, loopWorkerName ) where
+module Lidar.Passes.TailRec( tailRecProgram ) where
 
 import qualified Data.Map as M
 import Data.Functor.Const( Const(..) )
