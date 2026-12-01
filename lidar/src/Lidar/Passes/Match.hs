@@ -148,7 +148,7 @@ test :: TestSide -> VExpr -> Op
 test s failure = op True (\success -> sideRebuild s success failure) [fst (sideTaken s)]
 
 op :: Bool -> (VExpr -> VExpr) -> [Path] -> Op
-op isTest build xs = Op isTest build xs (fvE (build (Unreachable VUnit)))
+op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing VUnit)))
 
 -- Reads of variables cannot fail, call, yield, force or allocate.
 readStep :: VExpr -> Maybe (Path,VExpr -> VExpr,VExpr)

@@ -320,7 +320,7 @@ fipE expr
         -> do cs <- mapM fipV vs
               (c,full) <- jump j vs
               return (mconcat cs <> c,full)
-      Unreachable _ -> return (mempty,False)
+      Unreachable _ _ -> return (mempty,False)
       -- the operations on contexts cost what their operands do, and memoization writes over the
       -- block of its cell: it neither allocates nor frees
       Append c d -> operands [c,d]
@@ -348,7 +348,7 @@ alivePaths = asks (\fe -> not . fails (fFailing fe))
 fails :: S.Set Name -> VExpr -> Bool
 fails failing expr
   = case expr of
-      Unreachable _ -> True
+      Unreachable _ _ -> True
       Jump j _ _ -> S.member j failing
       Let _ _ e1 e2 -> fails failing e1 || fails failing e2
       Join j _ _ e1 e2 -> fails (if fails failing e1 then S.insert j failing else failing) e2

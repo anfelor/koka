@@ -109,7 +109,7 @@ descendB fn fv fb expr
       Ret v                 -> Ret <$> fv v
       Let x t e1 e2         -> (\e1' (x',e2') -> Let x' t e1' e2') <$> plain e1 <*> one x [] e2
       LetGlob x g ts e      -> (\(x',e') -> LetGlob x' g ts e') <$> one x [] e
-      Unreachable _         -> pure expr
+      Unreachable _ _       -> pure expr
       Call f ts vs          -> Call f ts <$> traverse fv vs
       App f vs              -> App <$> fn f <*> traverse fv vs
       Proj v i x e          -> (\v' (x',e') -> Proj v' i x' e') <$> fv v <*> one x [projStep i x] e

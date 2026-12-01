@@ -98,7 +98,7 @@ annE c expr w
       IfYielding v (k3,e3) (k2,e2) -> do v' <- checkV c v VToken
                                          e3' <- annE (bindVars [(k3,V VToken)] c) e3 w
                                          IfYielding v' (k3,e3') . (,) k2 <$> annE (bindVars [(k2,V VToken)] c) e2 w
-      Unreachable _ -> return (Unreachable w)
+      Unreachable msg _ -> return (Unreachable msg w)
       CastEv u t e -> do u' <- annTy c u
                          t' <- annTy c t
                          CastEv u' t' <$> annE c e u'

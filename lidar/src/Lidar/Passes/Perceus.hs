@@ -388,7 +388,7 @@ leadingRead expr
 percExpr :: PEnv -> Live -> VExpr -> P (VarSet,VExpr)
 percExpr pe live expr
   = case expr of
-      Unreachable _ -> return (S.empty,expr)
+      Unreachable _ _ -> return (S.empty,expr)
       Ret v -> operation pe live [(Owned,v)] (\[v'] -> Ret v')
       -- the duplications at the start of `e1` come before the `let`, so that it binds a value
       -- where it can (such as a unique one)

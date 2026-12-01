@@ -145,7 +145,7 @@ renE global ren expr
       Let x t e1 e2 -> Let x (replaceVType sub t) e1 e2
       LetGlob x g ts e -> LetGlob x g (map (replaceAType sub) ts) e
       CastEv u t e -> CastEv (replaceVType sub u) (replaceVType sub t) e
-      Unreachable t -> Unreachable (replaceVType sub t)
+      Unreachable msg t -> Unreachable msg (replaceVType sub t)
       Call f ts vs -> Call f (map (replaceAType sub) ts) vs
       Join j tvs ps e1 e2 -> Join j tvs (params ps) e1 e2
       JoinRec t ds e -> JoinRec (replaceVType sub t) [d{ joinParams = params (joinParams d) } | d <- ds] e

@@ -87,7 +87,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Let _ t _ _ -> [t]
                      LetGlob _ _ ts _ -> concatMap at ts
                      CastEv u t _ -> [u,t]
-                     Unreachable t -> [t]
+                     Unreachable _ t -> [t]
                      Join _ _ ps _ _ -> map (\(_,_,t) -> t) ps
                      JoinRec t ds _ -> t : [t' | d <- ds, (_,_,t') <- joinParams d]
                      Jump _ ts _ -> concatMap at ts

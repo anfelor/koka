@@ -174,7 +174,7 @@ unwrap :: (VVal -> Maybe VVal) -> (VType -> Maybe VType) -> VExpr -> Maybe VExpr
 unwrap val ty expr
   = case expr of
       Ret v -> Ret <$> val v
-      Unreachable t -> Unreachable <$> ty t
+      Unreachable msg t -> Unreachable msg <$> ty t
       Jump{} -> Just expr
       Let x t e1 e2 -> Let x t e1 <$> go e2
       LetGlob x g ts e -> LetGlob x g ts <$> go e

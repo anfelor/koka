@@ -305,7 +305,7 @@ prettyExpr pp expr
       Ret v -> "ret" <+> atomVal pp v
       Let x t e1 e2 -> letIn emptyDoc (pp x <+> colon <+> prettyV pp t) (align (prettyExpr pp e1)) e2
       LetGlob x g ts e -> letIn emptyDoc ("glob" <+> pp x) (if null ts then nm g else nm g <> tyArgs pp ts) e
-      Unreachable _ -> "unreachable"
+      Unreachable msg _ -> maybe "unreachable" (("unreachable" <+>) . viaShow) msg
       Call f [] vs -> nm f <> args pp vs
       Call f ts vs -> nm f <> tyArgs pp ts <> args pp vs
       App f vs -> pp f <> args pp vs

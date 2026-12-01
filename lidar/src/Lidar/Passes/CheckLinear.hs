@@ -578,7 +578,7 @@ checkE env g js q expr
               u <- ownedV env g v
               andThen u =<< branches us
       -- control never gets here, so every reference counts as consumed
-      Unreachable _ -> return noUse{ uDiverges = True }
+      Unreachable _ _ -> return noUse{ uDiverges = True }
       Call f _ vs -> do when (q == Unique && resultMode env f /= Unique)
                           (fail ("unique result of a call to a function without one: " ++ show f))
                         args [] (paramModes env f (length vs)) vs

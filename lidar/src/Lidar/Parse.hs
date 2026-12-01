@@ -530,7 +530,7 @@ exprP
       , kw "if-full" >> (IfFull <$> localP <*> (kw "then" >> exprP) <*> (kw "else" >> exprP))
       , kw "join" >> joinP
       , kw "jump" >> (Jump <$> (localName <$> nameP) <*> option [] tyArgsP <*> argsP)
-      , Unreachable unknownV <$ kw "unreachable"
+      , kw "unreachable" >> (Unreachable <$> optionMaybe stringP <*> pure unknownV)
       , kw "ctx-copy" >> (CtxCopy <$> atomValP)
       , kw "cast-ev" >> (do (u,t) <- bracketsP ((,) <$> vP <* sym "," <*> vP); CastEv u t <$> exprP)
       , kw "memoize" >> memoizeP

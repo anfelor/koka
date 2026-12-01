@@ -173,7 +173,7 @@ extractNull f v
        if trusted then castV (orNull f) f v
          else do x <- fresh "x"
                  y <- fresh "y"
-                 return (Let x f (IsNull v (Unreachable f) (y, Ret (Var y))), Var x)
+                 return (Let x f (IsNull v (Unreachable Nothing f) (y, Ret (Var y))), Var x)
 
 -- `v : V?` at `W?`: the null is the null of W, and the V is coerced to W
 mapNull :: VType -> VType -> VVal -> E (K,VVal)
@@ -274,8 +274,8 @@ checkedNull from to e
        body <- case unToken from of
                  Just _ -> do r0 <- fresh "r"
                               k <- fresh "k"
-                              return (Proj (Var r) 0 r0 (Proj (Var r) 1 k (IsNull (Var r0) (Unreachable from') (y, Ret (Tuple [Var y, Var k])))))
-                 Nothing -> return (IsNull (Var r) (Unreachable from') (y, Ret (Var y)))
+                              return (Proj (Var r) 0 r0 (Proj (Var r) 1 k (IsNull (Var r0) (Unreachable Nothing from') (y, Ret (Tuple [Var y, Var k])))))
+                 Nothing -> return (IsNull (Var r) (Unreachable Nothing from') (y, Ret (Var y)))
        coerceExpr from' to (Let r from e body)
 
 -- `e : from`, which is not the dummy, at `to`, given the tail `ret` of a value
@@ -298,7 +298,7 @@ tested always from0 to0 to e
        test <- if yields from0
                  then do k3 <- fresh "k"
                          k2' <- fresh "k"
-                         return (IfYielding (Var k) (k3, yieldedWith to (Var k3)) (k2', if always then Unreachable to else value k2'))
+                         return (IfYielding (Var k) (k3, yieldedWith to (Var k3)) (k2', if always then Unreachable Nothing to else value k2'))
                  else return (value k)
        return (Let r (withToken from0) e (Proj (Var r) 0 r0 (Proj (Var r) 1 k test)))
 
@@ -308,7 +308,7 @@ extract :: VType -> Path -> VType -> E (K,VVal)
 extract u r full
   = case u of
       VOrNull _ -> do y <- fresh "y"
-                      return (\body -> IsNull (Var r) (Unreachable full) (y,body), Var y)
+                      return (\body -> IsNull (Var r) (Unreachable Nothing full) (y,body), Var y)
       _ -> return (id, Var r)
 
 instPoly :: [TVar] -> AType -> Sub -> VVal -> VType -> E (K,VVal)

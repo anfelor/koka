@@ -689,12 +689,12 @@ data VExpr
   -- persistent), so a use of y needs no reference counting. The binder is a root.
   | LetGlob Path Name [AType] VExpr
 
-  --  ───────────────────────── [unreachable]
-  --   Γ | J ⊢ unreachable : W
+  --  ───────────────────────────── [unreachable]
+  --   Γ | J ⊢ unreachable s? : W
   --
   -- An impossible alternative, such as the thunks of a forced value. Γ may hold anything,
-  -- including credits and cells. Code generation aborts.
-  | Unreachable VType
+  -- including credits and cells. Code generation aborts, with the message s if there is one.
+  | Unreachable (Maybe String) VType
 
   --   Γ | ∅ ⊢ e : U    |U| = |V|
   --  ────────────────────────────────── [cast-ev]

@@ -127,7 +127,7 @@ mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentio
           Let _ t _ _ -> mentionedT t
           LetGlob _ _ ts _ -> concatMap (mentionedT . VPtr) ts
           CastEv u t _ -> mentionedT u ++ mentionedT t
-          Unreachable t -> mentionedT t
+          Unreachable _ t -> mentionedT t
           Call _ ts _ -> concatMap (mentionedT . VPtr) ts
           Jump _ ts _ -> concatMap (mentionedT . VPtr) ts
           LetCast _ b _ _ -> mentionedT (VPtr b)
@@ -267,7 +267,7 @@ substTypesE sub expr
       Let x t e1 e2         -> Let x (subst sub t) e1 e2
       LetGlob x g ts e      -> LetGlob x g (map (subst sub) ts) e
       CastEv u t e          -> CastEv (subst sub u) (subst sub t) e
-      Unreachable t         -> Unreachable (subst sub t)
+      Unreachable msg t     -> Unreachable msg (subst sub t)
       Call f ts vs          -> Call f (map (subst sub) ts) vs
       Join j tvs ps e1 e2   -> Join j tvs [(x,m,subst sub t) | (x,m,t) <- ps] e1 e2
       JoinRec t ds e        -> JoinRec (subst sub t) [d{ joinParams = [(x,m,subst sub t') | (x,m,t') <- joinParams d] } | d <- ds] e
@@ -464,7 +464,7 @@ substStepWith renameRoot recur scope sub expr
       Let x t e1 e2 -> Let x (substVType sub t) e1 e2
       LetGlob x g ts e -> LetGlob x g (map (substAType sub) ts) e
       CastEv u t e -> CastEv (substVType sub u) (substVType sub t) e
-      Unreachable t -> Unreachable (substVType sub t)
+      Unreachable msg t -> Unreachable msg (substVType sub t)
       Call f ts vs -> Call f (map (substAType sub) ts) vs
       Jump j ts vs -> Jump j (map (substAType sub) ts) vs
       LetCast v b x e -> LetCast v (substAType sub b) x e
@@ -624,7 +624,7 @@ tvarsE bound expr
       Let _ t _ _        -> ftv t
       LetGlob _ _ ts _   -> concatMap ftv ts
       CastEv u t _       -> ftv u ++ ftv t
-      Unreachable t      -> ftv t
+      Unreachable _ t    -> ftv t
       Call _ ts _        -> concatMap ftv ts
       Jump _ ts _        -> concatMap ftv ts
       LetCast _ b _ _    -> ftv b

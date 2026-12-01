@@ -305,7 +305,7 @@ elabJoin expr
         -> region $ do (kt,k) <- takeToken
                        kt <$> testYield k (elabTail e3) (elabTail e2)
       C.Case [scrut] brs -> elabCase scrut brs
-      C.Var (TName x _) _ | x == nameUnreachable -> Unreachable <$> result
+      C.Var (TName x _) _ | x == nameUnreachable -> Unreachable Nothing <$> result
       C.Case _ _ -> failE "case with multiple scrutinees after matching"
       -- an identity external changes only effects: the tails of its argument are coerced to `result`
       _ | Just g <- identityCast expr, not (isValue g) -> elabTail g
@@ -391,7 +391,7 @@ letYield def t e2 e3
        k <- fresh "k"
        w <- result
        test <- testYield (Var k) (elabTail e3)
-                 (IsNull (Var r0) (Unreachable w) . (,) (rootOf x) <$> withTypedLocals [(x,t)] (elabTail e2))
+                 (IsNull (Var r0) (Unreachable Nothing w) . (,) (rootOf x) <$> withTypedLocals [(x,t)] (elabTail e2))
        return (Let r u e1' (Proj (Var r) 0 r0 (Proj (Var r) 1 k test)))
 
 -- `[if-yielding]` on the token `k`, with the yielding branch `m3` and the other branch `m2`,
@@ -824,7 +824,7 @@ unreachable :: Type -> E (K,VVal)
 unreachable tp
   = do t <- vt tp
        x <- fresh "u"
-       return (Let x t (Unreachable t), Var x)
+       return (Let x t (Unreachable Nothing t), Var x)
 
 etaCon :: C.Expr -> [(Name,Type)] -> Type -> E (K,VVal)
 etaCon con pars eff
@@ -1203,7 +1203,7 @@ lazyCase vargs brs z cons
            named = [c | (_,c) <- thunks, any (matches c) brs]
            def = wildBody brs
        e1 <- sumCase vargs brs s stricts def
-       e2 <- if null named && isNothing def then Unreachable <$> result
+       e2 <- if null named && isNothing def then Unreachable Nothing <$> result
              else sumCase vargs brs l thunks def
        return (IfWhnf z (s,e1) (l,e2))
 

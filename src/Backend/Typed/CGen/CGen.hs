@@ -852,7 +852,8 @@ genE cx dest expr
         -> do s3 <- genE (bindVar cx k3 (V VToken)) dest e3
               s2 <- genE (bindVar cx k2 (V VToken)) dest e2
               return [ifChain [("kk_yielding(_ctx)",tokenLocal k3 : s3)] (tokenLocal k2 : s2)]
-      Unreachable _ -> return ["kt_unreachable();"]
+      Unreachable Nothing _ -> return ["kt_unreachable();"]
+      Unreachable (Just msg) _ -> return ["kt_unreachable_msg(" <.> text (fst (cstring msg)) <.> ");"]
       Drop x e
         | S.member x (cxShared cx)   -- like Koka's C backend: a shared block only needs a decrement
         -> do t <- tyOfName cx x
@@ -1123,7 +1124,7 @@ conjunction expr
           Just s | combinable s, not (any (\u -> any (u `within`) xs) (fvE (sideRebuild s unused unused)))
             -> s : more failure (fst (sideTaken s) : xs) (snd (sideTaken s))
           _ -> []
-    unused = Unreachable VUnit
+    unused = Unreachable Nothing VUnit
     -- the payload of a sum value is read twice
     combinable s = case sideTest s of
                      CaseV v _ -> case v of { Var _ -> True; _ -> False }

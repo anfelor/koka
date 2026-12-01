@@ -230,7 +230,7 @@ ruE expr
               g' <- liftE (lockGamma (reGamma re) z)
               Lock z <$> withGamma g' (ruE e)
       Ret _ -> plain
-      Unreachable _ -> plain
+      Unreachable _ _ -> plain
       Call _ _ _ -> plain
       App _ _ -> plain
       Gen _ _ -> plain
