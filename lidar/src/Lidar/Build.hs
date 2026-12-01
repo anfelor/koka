@@ -11,7 +11,7 @@
 module Lidar.Build where
 
 import Lidar.Syntax
-import Lidar.Types( alphaEq, orNull, unNull, unToken, withToken )
+import Lidar.Types( alphaEq, orNull, unNull, unToken, withToken, yields )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -30,6 +30,18 @@ yieldedWith w k
     v = unNull (maybe w id (unToken w))
     u = withToken (orNull v)
     dummy = Ret (Tuple [Null v, k])
+
+-- `ret v` for `v : U` at a type `W` with `|U| = |W|`: `[some]` adds a `?` at the top (beside the
+-- token of a pair `(v', k)`), and `[cast-ev]` the rest; `Nothing` if the `?` cannot be added
+castRet :: VType -> VType -> VVal -> Maybe VExpr
+castRet u w v
+  | alphaEq u w = Just (Ret v)
+  | yields u || not (yields w) = Just (CastEv u w (Ret v))
+  | otherwise
+  = case (unToken u, v) of
+      (Nothing, _) -> castRet (orNull u) w (Some v)
+      (Just u0, Tuple [v0,k]) -> castRet (withToken (orNull u0)) w (Tuple [Some v0,k])
+      _ -> Nothing
 
 -- the dummy of a yield, as `yieldedWith` builds it
 isYielded :: VExpr -> Bool
