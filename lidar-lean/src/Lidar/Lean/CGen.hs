@@ -35,7 +35,7 @@ import Prettyprinter( Doc, pretty, vsep, hsep, nest, hardline, (<+>), layoutPret
 import Prettyprinter.Render.String( renderString )
 import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
-import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, uniqueGamma )
+import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE )
 import Lidar.Layout( leaves, shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
@@ -521,6 +521,10 @@ genE cx dest expr
            pl <- liftQ (boxContents a) >>= leavesOf >>= liftQ . payload
            s <- genE cx{ cxGamma = g } dest e
            return (text ("lean_object* " ++ localName r ++ " = " ++ allocCtor (boxTag z) pl ++ ";") : s)
+      -- a block of `n` bytes, whose tag and number of objects a box written into it sets
+      AllocRu n r e ->
+        do s <- genE cx{ cxGamma = allocRuGamma (cxGamma cx) n r } dest e
+           return (text ("lean_object* " ++ localName r ++ " = lean_alloc_ctor_memory(" ++ show n ++ "); lean_set_st_header(" ++ localName r ++ ", 0, 0);") : s)
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Total k e -> genE (bindVar cx k (V VToken)) dest e
