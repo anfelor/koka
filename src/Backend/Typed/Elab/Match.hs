@@ -32,7 +32,7 @@ import Data.List( nubBy, findIndex, partition )
 import qualified Data.Set as S
 import Common.Name
 import Common.NamePrim( nameYielding )
-import Backend.Typed.Elab.Common( nameUnreachable, isPrim )
+import Backend.Typed.Elab.Common( nameUnreachable, impossibleMessage, isPrim )
 import Common.Unique
 import Kind.Newtypes( Newtypes, newtypesLookupAny )
 import Type.Type
@@ -147,6 +147,7 @@ joinGuard exists bound (Guard test body)
                  Lit _       -> True
                  Con _ _     -> True
                  TypeApp e' _ -> isAtom e'
+                 App _ _ | Just _ <- impossibleMessage e -> True   -- `[unreachable]`
                  _           -> False
 
 -- abstracts over the existentials `exists` that are free in the body, and over the variables

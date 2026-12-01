@@ -40,7 +40,7 @@ import Lidar.Elab.Representation
 import Backend.Typed.Elab.Monad
 import Backend.Typed.Elab.Coerce
 import Backend.Typed.Elab.Lazy( whnfTests )
-import Backend.Typed.Elab.Common( isValue, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, nameYieldingNonFinal, isJoinName )
+import Backend.Typed.Elab.Common( isValue, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, impossibleMessage, nameYieldingNonFinal, isJoinName )
 import Lidar.Pretty( ppr )
 
 -- programs
@@ -306,6 +306,7 @@ elabJoin expr
                        kt <$> testYield k (elabTail e3) (elabTail e2)
       C.Case [scrut] brs -> elabCase scrut brs
       C.Var (TName x _) _ | x == nameUnreachable -> Unreachable Nothing <$> result
+      _ | Just msg <- impossibleMessage expr -> Unreachable (Just msg) <$> result
       C.Case _ _ -> failE "case with multiple scrutinees after matching"
       -- an identity external changes only effects: the tails of its argument are coerced to `result`
       _ | Just g <- identityCast expr, not (isValue g) -> elabTail g
@@ -771,7 +772,8 @@ elabValT expr
 elabValOf :: C.Expr -> Maybe (E (K,VVal))
 elabValOf expr
   = case expr of
-      C.Var (TName x tp) _ | x == nameUnreachable -> Just (unreachable tp)
+      C.Var (TName x tp) _ | x == nameUnreachable -> Just (unreachable Nothing tp)
+      _ | Just msg <- impossibleMessage expr -> Just (unreachable (Just msg) (typeOf expr))
       C.App f [] | isPrim nameCCtxHoleCreate f -> Just (return (id, Hole))
       C.Var (TName x tp) info -> Just (elabVar x tp info [])
       C.TypeApp (C.Var (TName x tp) info) tys -> Just (elabVar x tp info tys)
@@ -820,11 +822,11 @@ generalize tvs elab tp
        return (k . k2, v')
 
 -- the rest of an expression with `unreachable` in a value is dead
-unreachable :: Type -> E (K,VVal)
-unreachable tp
+unreachable :: Maybe String -> Type -> E (K,VVal)
+unreachable msg tp
   = do t <- vt tp
        x <- fresh "u"
-       return (Let x t (Unreachable Nothing t), Var x)
+       return (Let x t (Unreachable msg t), Var x)
 
 etaCon :: C.Expr -> [(Name,Type)] -> Type -> E (K,VVal)
 etaCon con pars eff

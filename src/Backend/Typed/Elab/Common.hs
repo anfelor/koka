@@ -8,18 +8,36 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Internal names and structural queries shared by the Core-to-typed-IR passes.
-module Backend.Typed.Elab.Common( isValue, isConExpr, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, nameYieldingNonFinal, isJoinName ) where
+module Backend.Typed.Elab.Common( isValue, isConExpr, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, impossibleMessage, nameYieldingNonFinal, isJoinName ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.List( isInfixOf )
 import Common.Name
-import Common.NamePrim( nameCCtxApply, nameCCtxExtend, nameEffectOpen, nameCoreHnd, nameYielding )
-import Core.Core( Expr(..), TName(..), VarInfo(..), Branch(..), Guard(..), Def(..), DefGroup(..), flattenDefGroups )
+import Common.NamePrim( nameCCtxApply, nameCCtxExtend, nameEffectOpen, nameCoreHnd, nameYielding, nameImpossible, nameOptional, nameOptionalNone )
+import Core.Core( Expr(..), Lit(..), TName(..), VarInfo(..), Branch(..), Guard(..), Def(..), DefGroup(..), flattenDefGroups )
 
 -- marks an impossible alternative in Core; elaboration turns it into `[unreachable]`
 nameUnreachable :: Name
 nameUnreachable = newHiddenName "typed-unreachable"
+
+-- the message of a call of `std/core/debug/impossible` with literal arguments, as the call
+-- prints it: elaboration turns the call into `[unreachable]` with this message
+impossibleMessage :: Expr -> Maybe String
+impossibleMessage expr
+  = case expr of
+      App f [opt, Lit (LitString fileLine)] | isPrim nameImpossible f
+        -> (\msg -> fileLine ++ ": impossible:" ++ msg) <$> optional opt
+      _ -> Nothing
+  where
+    optional e = case e of
+                   App c [Lit (LitString msg)] | isCon nameOptional c -> Just msg
+                   _ | isCon nameOptionalNone e -> Just "?"   -- the default of `impossible`
+                   _ -> Nothing
+    isCon name e = case e of
+                     Con c _ -> getName c == name
+                     TypeApp e' _ -> isCon name e'
+                     _ -> False
 
 -- `std/core/hnd/yielding-non-final`, which tests the yield flag like `yielding`
 nameYieldingNonFinal :: Name
