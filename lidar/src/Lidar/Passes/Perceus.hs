@@ -11,7 +11,7 @@
 
   The pass works bottom-up: each expression is processed with the set of variables that are
   used after it (`Live`), and returns the variables that it uses besides those. Both sets are
-  closed under `needs`: an alias of `z` (its pointer at a boxed type, from `[deref]`,
+  closed under in-scope alias prefixes: an alias of `z` (its pointer at a boxed type, from `[deref]`,
   `[unroll]`, `[case-a]` or `[split-a]`, or at another pointer type, from `[let-cast]`) is `z` at run time, so a use of it needs `z`.
 
   At each point, the topmost variables that are still used hold the references (`held`), and
@@ -82,7 +82,7 @@ import Lidar.Types( inst, isPtr )
 
 type VarSet = S.Set Path
 
--- The variables used after a point of the program, closed under `needs`.
+-- The variables used after a point of the program, closed under in-scope alias prefixes.
 type Live = VarSet
 
 -- `peJoins`: the parameter modes and the captures of the join points in scope; `peBorrowed`:
@@ -163,7 +163,7 @@ borrowedRoots :: [(Path,Mode,VType)] -> S.Set Name
 borrowedRoots ps = S.fromList [r | (Path r _,Borrowed,_) <- ps]
 
 -- The captures of a join point with the parameters `ps` and the body `e`: the topmost of the
--- variables that the body uses besides its parameters (closed under `needs`), including the
+-- variables that the body uses besides its parameters (closed under in-scope alias prefixes), including the
 -- captures of the join points that it jumps to.
 captures :: PEnv -> [(Path,Mode,VType)] -> VExpr -> [Path]
 captures pe ps e = topmost (usesOf pe (free ++ jumped))
@@ -206,16 +206,18 @@ held pe live x = ownable pe x && not (any (`S.member` live) (prefixes x))
 
 -- the variables that a use of `xs` needs (without those of a trivial type)
 usesOf :: PEnv -> [Path] -> VarSet
-usesOf pe xs = needs (S.fromList [x | x <- xs, not (trivialVar pe x)])
+usesOf pe xs = S.fromList [y | x <- xs, not (trivialVar pe x), y <- x : aliasPrefixes pe x]
 
--- An alias is its pointer at run time (`keepsPtr`), so a use of it needs the variables that it
--- is an alias of.
-needs :: VarSet -> VarSet
-needs xs = S.union xs (S.fromList [Path r (take k ss) | Path r ss <- S.toList xs, k <- [0 .. length ss - 1], all keepsPtr (drop k ss)])
+-- An alias needs its pointer, up to the outermost alias in scope. A closure
+-- may capture a cast or a field without capturing the path it came from.
+aliasPrefixes :: PEnv -> Path -> [Path]
+aliasPrefixes pe x = [p | p <- prefixes x, all keepsPtr (stepsFrom p x), M.member p (peGamma pe)]
 
--- the topmost alias of a variable: the variable whose reference a use of it takes
-aliased :: Path -> Path
-aliased (Path r ss) = Path r (reverse (dropWhile keepsPtr (reverse ss)))
+-- the variable whose reference a use of an alias takes
+aliased :: PEnv -> Path -> Path
+aliased pe x = case aliasPrefixes pe x of
+                 (p:_) -> p
+                 [] -> x
 
 -- the steps that keep the pointer of a boxed value (the binder is an alias)
 keepsPtr :: Step -> Bool
@@ -295,7 +297,7 @@ enter pe live es body
     now = filter (`notElem` deferred) zs
 
 -- The variable `z` is dead, but some of its descendants are live (an alias of `z` would make
--- `z` live, see `needs`). A product hands its reference over to its fields (projecting those
+-- `z` live, see `usesOf`). A product hands its reference over to its fields (projecting those
 -- that are not bound), another non-pointer to its bound children. Otherwise its topmost live
 -- descendants are duplicated and `z` is dropped; or, if they are in the contents of a box on
 -- the way to them (an alias of `z` or `z` itself), the box is dropped instead, which drop
@@ -353,7 +355,7 @@ build (Done e) _ = return e
 build (Read _ _ k) d = k d
 
 -- `percB pe live e` inserts duplications and drops into `e`, after which the variables `live`
--- are used. It returns the variables that `e` uses besides those, closed under `needs`.
+-- are used. It returns the variables that `e` uses besides those, closed under in-scope alias prefixes.
 percB :: PEnv -> Live -> VExpr -> P (VarSet,Body)
 percB pe live expr
   = case readOf expr of
@@ -457,7 +459,8 @@ percExpr pe live expr
                   children = [x | x <- [child z SContents, child z SCredit], M.member x g']
               (u,e') <- percB pe' live e
               let uses = S.union (removeWithin z u) (usesOf pe [z] `S.difference` live)
-              unless (held pe (S.union live uses) (aliased z) && not (usedIn (aliased z) live))
+                  owner = aliased pe z
+              unless (held pe (S.union live uses) owner && not (usedIn owner live))
                 (fail ("lock of a box that is not owned: " ++ show z))
               (,) uses . Lock z <$> enter pe' (S.union live u) (ownedOf pe' [(x,t) | x <- children, Just t <- [M.lookup x g']]) e'
       -- the binders of a destructuring of a value that is not a variable are roots that borrow it
@@ -566,7 +569,7 @@ consume pe live mvs
            uses = S.union (usesOf pe owned) borrowed `S.difference` live
            during = S.union live borrowed
            moving = movers pe (S.union live uses) during owned
-       ys <- dupsOf pe (concat [topBelow (aliased x) during | x <- M.keys moving])
+       ys <- dupsOf pe (concat [topBelow (aliased pe x) during | x <- M.keys moving])
        (k,vs) <- useVals pe moving mvs
        return (uses, compose (map (Dup 1) ys) . k, vs, [x | x <- S.toList borrowed, S.notMember x live, held pe during x])
 
@@ -578,7 +581,7 @@ movers :: PEnv -> Live -> Live -> [Path] -> M.Map Path Int
 movers pe before during owned
   = M.fromList [xi | (z,xi) <- M.toList candidates, held pe before z, S.notMember z during]
   where
-    candidates = M.fromListWith later [(aliased x,(x,i)) | (i,x) <- zip [0::Int ..] owned]
+    candidates = M.fromListWith later [(aliased pe x,(x,i)) | (i,x) <- zip [0::Int ..] owned]
     later new@(x,_) old@(y,_) = if depth y < depth x then old else new
     depth (Path _ ss) = length ss
 
