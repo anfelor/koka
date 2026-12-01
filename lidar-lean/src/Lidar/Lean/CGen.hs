@@ -473,7 +473,7 @@ genE cx dest expr
                            return (declareOnly x ls ++ [block s])
            s2 <- genE (bindVar cx x (V t)) dest e2
            return (s1 ++ s2)
-      Unreachable _ -> return ["lean_internal_panic_unreachable();"]
+      Unreachable _ _ -> return ["lean_internal_panic_unreachable();"]
       Dup count x e ->
         do os <- objectLeaves cx x
            s <- genE cx dest e

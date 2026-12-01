@@ -291,7 +291,7 @@ elabCode res code
                                       else return (k (Ret (Tuple (v : tvs))))
                       Nothing -> do (k,v) <- localVal x res
                                     return (k (Ret v))
-      D.Unreach _ -> return (Unreachable res)
+      D.Unreach _ -> return (Unreachable Nothing res)
       D.Unsupported -> fail "unsupported code"
 
 -- `let x : tx = e in m`, for an expression `e : te`
@@ -628,7 +628,7 @@ elabCases res tname x alts
                 rest <- M.lookup x <$> asks cRests
                 let shapeOf i = maybe AUnit id (lookup i shapes)
                     alt y (i,(_,ci,ps,code)) = bindFields ci (shapeOf i) y ps (elabCode res code)
-                    other = maybe (return (Unreachable res)) (elabCode res) (headOf dflt)
+                    other = maybe (return (Unreachable Nothing res)) (elabCode res) (headOf dflt)
                     -- a case on the sum `r`, whose tags are not in `excl`; if `r` is the local
                     -- at `mp`, its default records its binder for the cases on the local inside
                     caseSum mp r excl
@@ -673,7 +673,7 @@ defaultBranch res n dflt
                                          return (k (Jump j [] (vs ++ tvs)))
                            return (Join j [] params e, jump)
              | otherwise -> return (id, elabCode res code)
-      [] -> return (id, return (Unreachable res))
+      [] -> return (id, return (Unreachable Nothing res))
 
 -- The parameters and body of a join point with the given parameters (paths, and the locals
 -- they bind). Join points are closed, as Perceus requires: the locals that the body uses
