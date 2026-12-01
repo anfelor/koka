@@ -570,6 +570,7 @@ letP
                          Unpack v vs x <$> exprP)
       , kw "@" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); UnboxRu z <$> exprP)
       , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyRu z r <$> exprP)
+      , kw "@alloc" >> (do raw <- pathP; sym "="; n <- intP; kw "in"; r <- rootBinder raw; AllocRu n r <$> exprP)
       , kw "lock" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Lock z <$> exprP)
       , do raw <- pathP
            (sym ":" >> typed raw) <|> (sym "=" >> proj raw) ]

@@ -37,6 +37,13 @@
     on the way down);
   - the copy writes the fields that `e` then overwrites;
   - a cold path on which an effect yields may free the block that it just allocated.
+
+  If no allocation keeps a field of `z` (`keepsField`), the copy preserves nothing: the shared
+  branch fills the credit with a fresh block instead (`[alloc-ru]`), and the credit forgets its
+  description, which the allocations would not use:
+
+    join j(ȳ,r : ◆n) = e
+    if-unique z then (..; jump j(v̄,r')) else (let @alloc c = n in ..; jump j(w̄,c))
 -}
 module Lidar.Passes.FillCredits( fillCreditsProgram ) where
 
@@ -45,6 +52,7 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..), All(..) )
 import Control.Monad.State
 import Lidar.Syntax
+import Lidar.Types( collapse )
 import Lidar.Traversal( child, descendA, descendAll, descendE, descendV, fvE, fvV )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump, yieldingAlts )
 
@@ -61,14 +69,16 @@ fillE expr
         | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VReuse MaybeEmpty n p)) <- zip [0 :: Int ..] ps, describes z p]
         , consumed False r e
         -> do c <- state (freshPathFrom "fc")
-              let ps' = [if k == i then (r,m,VReuse Full n p) else b | (k,b) <- zip [0..] ps]
+              let (t,fill) = filled z r n p e c
+                  ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
-              Join j tvs ps' <$> fillE e <*> (IsUnique z <$> fillE u <*> (CopyRu z c <$> fillE s'))
+              Join j tvs ps' <$> fillE e <*> (IsUnique z <$> fillE u <*> (fill <$> fillE s'))
       Let r (VReuse MaybeEmpty n p) (IsUnique z u (Drop z' (Ret (NoReuse _ _)))) e
         | z' == z, describes z p, consumed False r e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
-              Let r (VReuse Full n p) (IsUnique z u' (CopyRu z c (Drop z (Ret (Var c))))) <$> fillE e
+              let (t,fill) = filled z r n p e c
+              Let r t (IsUnique z u' (fill (Drop z (Ret (Var c))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
 
 -- the description of a credit for the block of `z`
@@ -77,6 +87,33 @@ describes z p
   = case p of
       Just (Contents _ (Var x) _) -> x == child z SContents
       _ -> False
+
+-- The type of the credit `r` of size `n` and description `p` for the block of `z`, filled in the
+-- shared branch by `c`, and the binding of `c`: a copy of the block if the allocations in `e`
+-- keep a field of it, and a fresh block otherwise
+filled :: Path -> Path -> Int -> Maybe Contents -> VExpr -> Path -> (VType,VExpr -> VExpr)
+filled z r n p e c
+  | keepsField z r e = (VReuse Full n p,CopyRu z c)
+  | otherwise = (VReuse Full n Nothing,AllocRu n c)
+
+-- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is
+-- the contents of `z`, or a tuple with a field `z.contents.i` at the index `i` (code generation
+-- stores only the fields that change)
+keepsField :: Path -> Path -> VExpr -> Bool
+keepsField z r = any keeps . allocsE
+  where
+    zc = child z SContents
+    keeps v = case collapse v of
+                Var y -> y == zc
+                Tuple ws -> or (zipWith isField [0..] ws)
+                _ -> False
+    isField i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
+    isField _ _ = False
+    allocsE = getConst . descendE (const (Const [])) (Const . allocsV) (\_ e -> Const (allocsE e))
+    allocsV = getConst . descendV (Const . allocsA) (Const . allocsV)
+    allocsA a = case a of
+                  BoxAt r' v | r' == r -> v : allocsV v
+                  _ -> getConst (descendA (const (Const [])) (Const . allocsA) (Const . allocsV) a)
 
 -- Lean's `consumed`: every path consumes the credit directly, by an allocation in it or (if
 -- `freeing`) a `free`, and not by passing it on to a join point, function or result. Unlike in

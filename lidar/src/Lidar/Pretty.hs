@@ -331,6 +331,7 @@ prettyExpr pp expr
       IfFull r e1 e2 -> ifThen ("if-full" <+> pp r) e1 e2
       UnboxRu z e -> letIn emptyDoc ("@" <+> pp (child z SCredit)) (pp z) e
       CopyRu z r e -> letIn emptyDoc ("@copy" <+> pp r) (pp z) e
+      AllocRu n r e -> letIn emptyDoc ("@alloc" <+> pp r) (pretty n) e
       Lock z e -> letIn emptyDoc ("lock" <+> pp (child z SCredit)) (pp z) e
       Join j tvs ps e1 e2 -> vsep [ "join" <+> nm j <> tyParams tvs <> params pp ps <+> "="
                                   , indent 2 (prettyExpr pp e1)

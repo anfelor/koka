@@ -101,7 +101,7 @@ import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScr
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
-import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
 -- the mode of the variables at and below each owner: the roots in scope, and in the body of a
 -- join point the variables it captures
@@ -644,6 +644,9 @@ checkE env g js q expr
         -> do g' <- liftE (copyRuGamma g z r)
               c <- keyOf (child z SCredit)
               before (return noUse{ uPeak = M.singleton c 1 }) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e))
+      -- a fresh block, as a new root
+      AllocRu n r e
+        -> let g' = allocRuGamma g n r in roots env Owned [(r,g' M.! r)] (checkE env g' js q e)
       -- the same for an owned box, whose block becomes a cell
       Lock z e
         -> do g' <- liftE (lockGamma g z)

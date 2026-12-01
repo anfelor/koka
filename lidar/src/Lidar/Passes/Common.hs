@@ -23,7 +23,7 @@ import Lidar.Syntax
 import Lidar.Types( Sub, Types(..), inst, mapReuseContents, traverseReuseContents )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
-import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, lockGamma )
+import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma )
 import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
 
@@ -555,6 +555,7 @@ subGammas env g expr
                            _ -> Left ("test of a non-credit: " ++ ppr t)
       UnboxRu z _ -> pure <$> unboxRuGamma g z
       CopyRu z r _ -> pure <$> copyRuGamma g z r
+      AllocRu n r _ -> return [allocRuGamma g n r]
       Lock z _ -> pure <$> lockGamma g z
       _ -> return (map (const g) (subexprs expr))
   where

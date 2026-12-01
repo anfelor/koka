@@ -957,6 +957,15 @@ data VExpr
   -- the branches of an `[if-unique]` can agree on it (`FillCredits`).
   | CopyRu Path Path VExpr
 
+  --   Γ, r : ◆n ⊢ e : W
+  --  ───────────────────────────────── [alloc-ru]
+  --   Γ ⊢ let @alloc r = n in e : W
+  --
+  -- A fresh block of n bytes as a credit without description, whose contents are unknown: a
+  -- box written into it writes all fields. A credit can forget its description, so this one
+  -- can stand for a described credit of the other branch of an `[if-unique]` (`FillCredits`).
+  | AllocRu Int Path VExpr
+
   --   Γ, z.contents :^ V, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W
   --  ──────────────────────────────────────────────────────── [lock]
   --   Γ, z : Box V, z.contents :^ V | J ⊢ let lock z.credit = z in e : W

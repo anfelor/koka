@@ -10,7 +10,7 @@
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
 module Lidar.Query( Gamma, noJoins, bindAll, checkE, inferE, inferA, inferV, globType, signature
-                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma
+                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
 
@@ -151,6 +151,8 @@ inferExpr env g js expr
                         inferE env g' js e
       CopyRu z r e -> do g' <- copyRuGamma g z r
                          inferE env g' js e
+      AllocRu n r e -> do when (n < 0) (Left "negative reuse size")
+                          inferE env (allocRuGamma g n r) js e
       Lock z e -> do g' <- lockGamma g z
                      inferE env g' js e
       Join j tvs ps e1 e2
@@ -349,6 +351,10 @@ copyRuGamma g z r
        n <- reuseSize s
        return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Var (child z SContents)) s)))) g)
 
+-- The context of the body of `[alloc-ru]`: a fresh full credit without description
+allocRuGamma :: Gamma -> Int -> Path -> Gamma
+allocRuGamma g n r = M.insert r (V (VReuse Full n Nothing)) g
+
 -- The context of the body of `[lock]`: as for `[unbox-ru]`, the contents `z.contents` of the
 -- box must have been read, and the box splits into them and the cell `z.credit` of its
 -- block. The box is a thunk of a value `y` of a lazy type, also after `[split-a]`.
@@ -378,11 +384,14 @@ branches _ cs = do ts <- sequence cs
                      []     -> Left "case without branches"
                      (t:rest)
                        | all (alphaEq t) rest -> return t
+                       | all (alphaEq (undescribe t) . undescribe) rest -> return (undescribe t)
                        | all (alphaEq (weaken t) . weaken) rest -> return (weaken t)
                        | otherwise -> do mapM_ (expect (erase t) . erase) rest
                                          return (erase t)
   where
-    -- disagreeing branches forget credits and contexts
+    -- disagreeing branches forget the descriptions of credits, or that credits and contexts
+    -- are full or nonempty, or both
+    undescribe = mapCredits id (const Nothing)
     weaken = mapCredits (const MaybeEmpty) id
     erase = mapCredits (const MaybeEmpty) (const Nothing)
 

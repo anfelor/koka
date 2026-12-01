@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
 import Lidar.Types( inst, isToken, unToken )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
-import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 import Lidar.Layout
 import Lidar.Ground( Ground(..), GroundBind(..), groundValues, groundOrder )
 import Backend.Typed.CGen.Layout hiding( dupExpr, dropStmt )
@@ -588,6 +588,13 @@ genCopyRu cx dest z r e
     copyPayload CUnit _ _ = empty
     copyPayload _ x old = "memcpy(&" <.> x <.> "->p,&" <.> old <.> "->p,sizeof(" <.> x <.> "->p));"
 
+-- `[alloc-ru]` allocates a block of `n` bytes; a box written into it initializes its header
+-- again, as the credit has no description
+genAllocRu :: Ctx -> Dest -> Int -> Path -> VExpr -> G [Doc]
+genAllocRu cx dest n r e
+  = do s <- genE cx{ cxGamma = allocRuGamma (cxGamma cx) n r } dest e
+       return (declare "kk_reuse_t" r ("kk_block_alloc(" <.> int n <.> ",0,0,_ctx)") : s)
+
 -- `[lock]` of `z` takes its block as a cell, the pointer to the block, which is then written.
 genLock :: Ctx -> Dest -> Path -> VExpr -> G [Doc]
 genLock cx dest z e
@@ -907,6 +914,7 @@ genE cx dest expr
               return ["if kk_likely(" <.> localName r <+> "!= kk_reuse_null)" <+> block s1 <+> "else" <+> block s2]
       UnboxRu v e -> genUnboxRu cx dest v e
       CopyRu z r e -> genCopyRu cx dest z r e
+      AllocRu n r e -> genAllocRu cx dest n r e
       Lock z e -> genLock cx dest z e
       Gen _ e -> genE cx dest e
       -- a no-op, as `?` and tokens have no representation of their own

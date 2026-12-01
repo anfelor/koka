@@ -474,6 +474,7 @@ percExpr pe live expr
       IfFull{} -> unexpected
       UnboxRu{} -> unexpected
       CopyRu{} -> unexpected
+      AllocRu{} -> unexpected
       _ -> fail "unexpected destructuring form"
   where
     unexpected = fail ("unexpected form before Perceus: " ++ show expr)

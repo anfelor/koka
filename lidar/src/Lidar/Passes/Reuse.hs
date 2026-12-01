@@ -38,7 +38,7 @@ import Lidar.Syntax
 import Lidar.Traversal( boxTag, child, descendA, descendE, descendV, fvV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( trivialTy, defGamma, NameSupply, dropValue, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -221,6 +221,9 @@ ruE expr
         -> do g <- asks reGamma
               g' <- liftE (copyRuGamma g z r)
               CopyRu z r <$> withGamma g' (ruE e)
+      AllocRu n r e
+        -> do g <- asks reGamma
+              AllocRu n r <$> withGamma (allocRuGamma g n r) (ruE e)
       Lock z e
         -> do re <- ask
               g' <- liftE (lockGamma (reGamma re) z)
