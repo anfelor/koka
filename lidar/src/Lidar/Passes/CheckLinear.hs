@@ -141,7 +141,10 @@ type Counts = M.Map Path Int
 -- ends in `unreachable`, which consumes all other references (`uDiverges`).
 data Use = Use{ uNet :: Counts, uPeak :: Counts, uBorrowed :: S.Set Path, uUnique :: S.Set Path, uDiverges :: Bool }
 
-type L a = M Owners Children a
+-- The owners in scope and the scrutinees known to be trivial in this alternative.
+data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path] }
+
+type L a = M LinearEnv Children a
 
 -- the modes of the parameters of the join points in scope, the variables they capture with
 -- their modes, and whether their body diverges
@@ -158,7 +161,7 @@ checkDef env def
         -> run (M.fromList [(x,V t) | (x,_,t) <- args]) (params env args) q body
       DefVal _ _ _ _ body -> run M.empty [] Owned body
   where
-    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) M.empty (Children S.empty M.empty S.empty)
+    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty)
 
 -- the parameters that are not of a trivial type
 params :: Env -> [(Path,Mode,VType)] -> [(Path,Mode)]
@@ -339,13 +342,16 @@ uses = foldM (\u c -> c >>= andThen u) noUse
 before :: L Use -> L Use -> L Use
 before c1 c2 = uses [c1,c2]
 
--- every branch must consume the same references, except one that diverges
+-- Every returning branch must consume the same references. A scrutinee known to
+-- be trivial has none, even when one branch consumes a product containing it.
 branches :: [Use] -> L Use
 branches us
   = case filter (not . uDiverges) us of
       (u:rest) -> do tr <- get
+                     trivial <- trivialScruts <$> ask
+                     let relevant = M.filterWithKey (\p _ -> not (any (p `within`) trivial)) . refine tr trivial
                      forM_ rest $ \u' ->
-                       unless (M.null (minus tr (uNet u) (uNet u')))
+                       unless (M.null (relevant (minus tr (uNet u) (uNet u'))))
                          (fail ("branches consume different variables: " ++ show (M.toList (uNet u)) ++ " vs. " ++ show (M.toList (uNet u'))))
                      joined (uNet u) False
       [] -> joined M.empty (not (null us))
@@ -378,7 +384,7 @@ leave xs u
                    (S.filter (not . mine) (uBorrowed u)) (S.filter (not . mine) (uUnique u)) (uDiverges u))
 
 withOwners :: [(Path,Mode)] -> L a -> L a
-withOwners xs = local (M.union (M.fromList xs))
+withOwners xs = local (\ctx -> ctx{ owners = M.union (M.fromList xs) (owners ctx) })
 
 -- the scope of binders that are new roots with a mode
 roots :: Env -> Mode -> [(Path,Ty)] -> L Use -> L Use
@@ -389,7 +395,7 @@ roots env m bs check
 -- a body (of a function or closure) whose only variables are its parameters
 closed :: [(Path,Mode)] -> L Use -> L ()
 closed ps check
-  = do u <- local (const (M.fromList ps)) check
+  = do u <- local (\ctx -> ctx{ owners = M.fromList ps }) check
        _ <- leave ps u
        return ()
 
@@ -408,7 +414,7 @@ childMode tr z m x
 -- an owner
 ownerMode :: Path -> L Mode
 ownerMode x
-  = do os <- ask
+  = do os <- owners <$> ask
        tr <- get
        case [childMode tr p (ownerOf tr p m) x | p <- x : reverse (prefixes x), Just m <- [M.lookup p os]] of
          (m:_) -> return m
@@ -591,7 +597,7 @@ checkE env g js q expr
                                   -- of `z`, for example), and none below another
                                   covers y x = key tr x `within` key tr y && (key tr x /= key tr y || y < x)
                                   reps = [x | x <- xs, not (any (\y -> y /= x && covers y x) xs)]
-                              u <- local (const (M.fromList (params env ps ++ [(x,Unique) | x <- xs])))
+                              u <- local (\ctx -> ctx{ owners = M.fromList (params env ps ++ [(x,Unique) | x <- xs]) })
                                          (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) js q e1)
                               caps <- concat <$> mapM (captured u) reps
                               _ <- leave (params env ps ++ caps) u
@@ -723,8 +729,10 @@ destruct env g js q nulls v alts
                            modify (record ([(x,trivialTy env t) | (x,t) <- bs] ++ [(y,trivialTy env (V u)) | (_,fs) <- fields, (y,_,u) <- fs])
                                           [(p,[y | (y,_,_) <- fs]) | (p,fs@(_:_)) <- fields])
                            tr <- get
-                           u <- checkE env (bindAll bs g) js q e
+                           let whole = not (trivialVar env g z) && (any ((== zc) . key tr) ts || (nulls && null bs))
+                               check = checkE env (bindAll bs g) js q e
+                           u <- if whole then local (\ctx -> ctx{ trivialScruts = zc : trivialScruts ctx }) check else check
                            tr' <- get
-                           return (not (trivialVar env g z) && (any ((== zc) . key tr) ts || (nulls && null bs)), u{ uNet = rollUp tr' (uNet u) })
+                           return (whole, u{ uNet = rollUp tr' (uNet u) })
       -- the binders borrow the variables of the scrutinee for the whole alternative
       _ -> uses [borrowedV env g v, branches =<< sequence [roots env Borrowed bs (checkE env (bindAll bs g) js q e) | (bs,e) <- alts], borrowedV env g v]

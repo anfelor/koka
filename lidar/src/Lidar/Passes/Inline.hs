@@ -36,7 +36,7 @@ import qualified Data.Set as S
 import Data.Maybe( fromMaybe )
 import Data.Functor.Const( Const(..) )
 import Lidar.Syntax
-import Lidar.Traversal( descendA, descendAll, descendV, fvV, mapV )
+import Lidar.Traversal( bindersE, descendA, descendAll, descendV, fvV, mapV )
 import Lidar.Passes.Common( mapAll, belowAny, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
@@ -56,13 +56,24 @@ inlineDef def
       DefFun{ defArgs = ps } -> def{ defArgs = [(x,m,substVType sub t) | (x,m,t) <- ps], defRes = substVType sub (defRes def), defBody = body }
       DefVal{} -> def{ defType = substVType sub (defType def), defBody = body }
   where
-    (allVals,scruts) = valuesE (defBody def)
+    (allVals,scruts,splitBoxes) = valuesE (defBody def)
     -- Keep a binding if substituting it would turn a variable dereference into
     -- a literal dereference: its operand must remain a path, rather than become
     -- a fresh root. The C compiler can still propagate the literal.
     kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
+    -- Taking a box removes its path from scope. Keep separate roots when inlining
+    -- would give another binder that same path: it may still be used after the take,
+    -- including as a capture of a join reached from the unique branch.
+    resolved x = case known allVals x of
+                   Just (Var y) -> y
+                   _ -> x
+    taken = S.map resolved splitBoxes
+    aliases = M.fromListWith S.union [(y,S.singleton x) | x <- bindersE (defBody def), let y = resolved x, S.member y taken]
+
+    separate | S.null taken || M.null allVals = S.empty
+             | otherwise = S.fromList [root n | xs <- M.elems aliases, S.size xs > 1, Path n _ <- S.toList xs]
     globs = letGlobs (defBody def)
-    vals = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals kept)
+    vals = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.union kept separate))
     sub = known vals
     body = substEIn (defScope def) sub (inlineE vals (defBody def))
     variable (Var _) = True
@@ -86,13 +97,15 @@ structural v
       Lit _ -> True
       _ -> False
 
-valuesE :: VExpr -> (Values,S.Set Path)
+valuesE :: VExpr -> (Values,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
-             Let x _ (Ret v) _ | structural v -> (M.singleton x v,S.empty)
-             Deref (Var x) _ _ -> (M.empty,S.singleton x)
-             Dup _ x _ -> (M.empty,S.singleton x)
+             Let x _ (Ret v) _ | structural v -> (M.singleton x v,S.empty,S.empty)
+             Deref (Var x) _ _ -> (M.empty,S.singleton x,S.empty)
+             Dup _ x _ -> (M.empty,S.singleton x,S.empty)
+             UnboxRu x _ -> (M.empty,S.empty,S.singleton x)
+             Lock x _ -> (M.empty,S.empty,S.singleton x)
              _ -> mempty
 
 -- remove the lets of the inlined values, and the forms that use them as a whole
