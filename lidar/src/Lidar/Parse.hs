@@ -413,7 +413,7 @@ rawNames = [(rawName r, r) | r <- allRaws]
 contentsP :: P Contents
 contentsP = bracketsP (do k <- (Nothing <$ kw "_") <|> (Just <$> intP)
                           sym ";"
-                          v <- valP
+                          v <- (Nothing <$ kw "_") <|> (Just <$> valP)
                           sym ":"
                           Contents k v <$> vP)
 
@@ -570,7 +570,7 @@ letP
                          Unpack v vs x <$> exprP)
       , kw "@" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); UnboxRu z <$> exprP)
       , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyRu z r <$> exprP)
-      , kw "@alloc" >> (do raw <- pathP; sym "="; n <- intP; kw "in"; r <- rootBinder raw; AllocRu n r <$> exprP)
+      , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocRu z r <$> exprP)
       , kw "lock" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Lock z <$> exprP)
       , do raw <- pathP
            (sym ":" >> typed raw) <|> (sym "=" >> proj raw) ]

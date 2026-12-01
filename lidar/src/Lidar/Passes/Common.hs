@@ -119,7 +119,7 @@ freshPathFrom :: String -> NameSupply -> (Path,NameSupply)
 freshPathFrom prefix supply = let (n,supply') = freshNameFrom prefix supply in (root n,supply')
 
 mentionedT :: VType -> [Path]
-mentionedT t = getConst (traverseReuseContents (\p -> Const (case p of Nothing -> []; Just (Contents _ v s) -> mentionedV v ++ mentionedT s)) t)
+mentionedT t = getConst (traverseReuseContents (\p -> Const (case p of Nothing -> []; Just (Contents _ v s) -> foldMap mentionedV v ++ mentionedT s)) t)
 
 mentionedE :: VExpr -> [Path]
 mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
@@ -145,7 +145,7 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . m
           TyApp _ ts -> concatMap (mentionedT . VPtr) ts
           Context a _ -> mentionedT (VPtr a)
           Null t -> mentionedT t
-          NoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> mentionedV w ++ mentionedT t
+          NoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
           _ -> []
 
 mentionedA :: AVal -> [Path]
@@ -286,7 +286,7 @@ substTypesV sub val
       TyApp v ts  -> TyApp v (map (subst sub) ts)
       Context b v -> Context (subst sub b) v
       Null t      -> Null (subst sub t)
-      NoReuse n c -> NoReuse n ((\(Contents k p t) -> Contents k (substTypesV sub p) (subst sub t)) <$> c)
+      NoReuse n c -> NoReuse n ((\(Contents k p t) -> Contents k (substTypesV sub <$> p) (subst sub t)) <$> c)
       _           -> val
 
 substTypesA :: Sub -> AVal -> AVal
@@ -381,7 +381,7 @@ substVType :: Subst -> VType -> VType
 substVType sub = mapReuseContents (fmap (substContents sub))
 
 substContents :: Subst -> Contents -> Contents
-substContents sub (Contents k p t) = Contents k (substV sub p) (substVType sub t)
+substContents sub (Contents k p t) = Contents k (substV sub <$> p) (substVType sub t)
 
 substAType :: Subst -> AType -> AType
 substAType sub a = case substVType sub (VPtr a) of
@@ -555,7 +555,7 @@ subGammas env g expr
                            _ -> Left ("test of a non-credit: " ++ ppr t)
       UnboxRu z _ -> pure <$> unboxRuGamma g z
       CopyRu z r _ -> pure <$> copyRuGamma g z r
-      AllocRu n r _ -> return [allocRuGamma g n r]
+      AllocRu z r _ -> pure <$> allocRuGamma g z r
       Lock z _ -> pure <$> lockGamma g z
       _ -> return (map (const g) (subexprs expr))
   where
@@ -641,7 +641,7 @@ tvarsV bound val
       TyApp _ ts  -> concatMap ftv ts
       Context b _ -> ftv b
       Null t      -> ftv t
-      NoReuse _ c -> maybe [] (\(Contents _ p t) -> tvarsV bound p ++ ftv t) c
+      NoReuse _ c -> maybe [] (\(Contents _ p t) -> foldMap (tvarsV bound) p ++ ftv t) c
       _           -> []
 
 tvarsA :: S.Set TVar -> AVal -> [TVar]

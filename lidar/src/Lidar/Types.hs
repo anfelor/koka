@@ -214,7 +214,7 @@ eqV s t
 
 -- Contents are descriptions, so only their structural forms need type substitution.
 substContents :: Sub -> Contents -> Contents
-substContents sub (Contents k p t) = Contents k (go p) (substV sub t)
+substContents sub (Contents k p t) = Contents k (fmap go p) (substV sub t)
   where
     go v = case v of
       Inj i s x -> Inj i (substV sub s) (go x)
@@ -225,7 +225,7 @@ substContents sub (Contents k p t) = Contents k (go p) (substV sub t)
       _ -> v
 
 ftvContents :: Contents -> [TVar]
-ftvContents (Contents _ p t) = go p ++ ftvV t
+ftvContents (Contents _ p t) = foldMap go p ++ ftvV t
   where
     go v = case v of
       Inj _ s x -> ftvV s ++ go x
@@ -237,7 +237,8 @@ ftvContents (Contents _ p t) = go p ++ ftvV t
 
 eqContentsMaybe :: Maybe Contents -> Maybe Contents -> Bool
 eqContentsMaybe Nothing Nothing = True
-eqContentsMaybe (Just (Contents k p s)) (Just (Contents l q t)) = k == l && eqV s t && eqContents p q
+eqContentsMaybe (Just (Contents k p s)) (Just (Contents l q t))
+  = k == l && eqV s t && maybe (null q) (\p' -> maybe False (eqContents p') q) p
 eqContentsMaybe _ _ = False
 
 -- descriptions are equal up to their normal form (`collapse`)

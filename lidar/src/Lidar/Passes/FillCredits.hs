@@ -39,11 +39,11 @@
   - a cold path on which an effect yields may free the block that it just allocated.
 
   If no allocation keeps a field of `z` (`keepsField`), the copy preserves nothing: the shared
-  branch fills the credit with a fresh block instead (`[alloc-ru]`), and the credit forgets its
-  description, which the allocations would not use:
+  branch fills the credit with a fresh block with the header of `z` instead (`[alloc-ru]`), and
+  the credit forgets its contents, which the allocations would not use, but keeps its tag:
 
-    join j(ȳ,r : ◆n) = e
-    if-unique z then (..; jump j(v̄,r')) else (let @alloc c = n in ..; jump j(w̄,c))
+    join j(ȳ,r : ◆n[k; _ : V]) = e
+    if-unique z then (..; jump j(v̄,r')) else (let @alloc c = z in ..; jump j(w̄,c))
 -}
 module Lidar.Passes.FillCredits( fillCreditsProgram ) where
 
@@ -85,20 +85,22 @@ fillE expr
 describes :: Path -> Maybe Contents -> Bool
 describes z p
   = case p of
-      Just (Contents _ (Var x) _) -> x == child z SContents
+      Just (Contents _ (Just (Var x)) _) -> x == child z SContents
       _ -> False
 
 -- The type of the credit `r` of size `n` and description `p` for the block of `z`, filled in the
 -- shared branch by `c`, and the binding of `c`: a copy of the block if the allocations in `e`
--- keep a field of it, and a fresh block otherwise
+-- keep a field of it, and a fresh block with its header otherwise
 filled :: Path -> Path -> Int -> Maybe Contents -> VExpr -> Path -> (VType,VExpr -> VExpr)
 filled z r n p e c
   | keepsField z r e = (VReuse Full n p,CopyRu z c)
-  | otherwise = (VReuse Full n Nothing,AllocRu n c)
+  | otherwise = (VReuse Full n (forget <$> p),AllocRu z c)
+  where forget (Contents k _ s) = Contents k Nothing s
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is
 -- the contents of `z`, or a tuple with a field `z.contents.i` at the index `i` (code generation
--- stores only the fields that change)
+-- stores only the fields that change), or with an enum constant, which `Inline` replaces by the
+-- old field where the branch proves them equal
 keepsField :: Path -> Path -> VExpr -> Bool
 keepsField z r = any keeps . allocsE
   where
@@ -108,6 +110,7 @@ keepsField z r = any keeps . allocsE
                 Tuple ws -> or (zipWith isField [0..] ws)
                 _ -> False
     isField i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
+    isField _ (Inj _ _ UnitV) = True
     isField _ _ = False
     allocsE = getConst . descendE (const (Const [])) (Const . allocsV) (\_ e -> Const (allocsE e))
     allocsV = getConst . descendV (Const . allocsA) (Const . allocsV)

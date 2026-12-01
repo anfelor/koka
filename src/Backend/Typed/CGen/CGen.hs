@@ -569,13 +569,14 @@ genUnboxRu cx dest z e
        s <- genE cx{ cxGamma = g' } dest e
        return (declare "kk_reuse_t" (child z SCredit) ("kt_box_as_ptr(" <.> localName z <.> ",_ctx)") : s)
 
--- `[copy-ru]` of `z` allocates a block with the header of `z` and copies its payload. The
--- header is not copied: the reference count of `z` may change concurrently if `z` is
--- thread-shared, and the copy needs a fresh one. The runtime's `kk_block_alloc_copy` would
--- dup the fields, which the copy does not own.
-genCopyRu :: Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
-genCopyRu cx dest z r e
-  = do g' <- liftC (copyRuGamma (cxGamma cx) z r)
+-- `[copy-ru]` of `z` allocates a block with the header of `z` and copies its payload, and
+-- `[alloc-ru]` (`copy` is false) only allocates the block. The header is not copied: the
+-- reference count of `z` may change concurrently if `z` is thread-shared, and the copy needs a
+-- fresh one. The runtime's `kk_block_alloc_copy` would dup the fields, which the copy does
+-- not own.
+genCopyRu :: Bool -> Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
+genCopyRu copy cx dest z r e
+  = do g' <- liftC ((if copy then copyRuGamma else allocRuGamma) (cxGamma cx) z r)
        ct <- liftC (inferAVar (cxGamma cx) z >>= boxContents) >>= ctype
        bt <- blockType ct
        x <- fresh "copy"
@@ -586,14 +587,8 @@ genCopyRu cx dest z r e
                 declare "kk_reuse_t" r ("&" <.> x <.> "->_block")] ++ s)
   where
     copyPayload CUnit _ _ = empty
-    copyPayload _ x old = "memcpy(&" <.> x <.> "->p,&" <.> old <.> "->p,sizeof(" <.> x <.> "->p));"
-
--- `[alloc-ru]` allocates a block of `n` bytes; a box written into it initializes its header
--- again, as the credit has no description
-genAllocRu :: Ctx -> Dest -> Int -> Path -> VExpr -> G [Doc]
-genAllocRu cx dest n r e
-  = do s <- genE cx{ cxGamma = allocRuGamma (cxGamma cx) n r } dest e
-       return (declare "kk_reuse_t" r ("kk_block_alloc(" <.> int n <.> ",0,0,_ctx)") : s)
+    copyPayload _ x old | copy = "memcpy(&" <.> x <.> "->p,&" <.> old <.> "->p,sizeof(" <.> x <.> "->p));"
+                        | otherwise = empty
 
 -- `[lock]` of `z` takes its block as a cell, the pointer to the block, which is then written.
 genLock :: Ctx -> Dest -> Path -> VExpr -> G [Doc]
@@ -913,8 +908,8 @@ genE cx dest expr
               s2 <- genE cx dest e2
               return ["if kk_likely(" <.> localName r <+> "!= kk_reuse_null)" <+> block s1 <+> "else" <+> block s2]
       UnboxRu v e -> genUnboxRu cx dest v e
-      CopyRu z r e -> genCopyRu cx dest z r e
-      AllocRu n r e -> genAllocRu cx dest n r e
+      CopyRu z r e -> genCopyRu True cx dest z r e
+      AllocRu z r e -> genCopyRu False cx dest z r e
       Lock z e -> genLock cx dest z e
       Gen _ e -> genE cx dest e
       -- a no-op, as `?` and tokens have no representation of their own

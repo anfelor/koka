@@ -292,8 +292,10 @@ fipE expr
         -> do g <- asks fGamma
               g' <- liftE (copyRuGamma g z r)
               local (\fe -> fe{ fGamma = g' }) (fipE e)
-      AllocRu n r e
-        -> local (\fe -> fe{ fGamma = allocRuGamma (fGamma fe) n r }) (fipE e)
+      AllocRu z r e
+        -> do g <- asks fGamma
+              g' <- liftE (allocRuGamma g z r)
+              local (\fe -> fe{ fGamma = g' }) (fipE e)
       Lock z e
         -> do fe <- ask
               g' <- liftE (lockGamma (fGamma fe) z)

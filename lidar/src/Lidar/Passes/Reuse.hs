@@ -151,7 +151,7 @@ ruE expr
               contents <- liftE (inferAVar g z >>= boxContents)
               n <- liftE (reuseSize contents)
               r <- fresh
-              let desc = Just (Contents (Just (boxTag z)) (Var (child z SContents)) contents)
+              let desc = Just (Contents (Just (boxTag z)) (Just (Var (child z SContents))) contents)
                   t = VReuse MaybeEmpty n desc
               ((e',used),as) <- scope (Just []) (bind [(r,V t)] (do
                 setCredits [(r,n)]
@@ -221,9 +221,10 @@ ruE expr
         -> do g <- asks reGamma
               g' <- liftE (copyRuGamma g z r)
               CopyRu z r <$> withGamma g' (ruE e)
-      AllocRu n r e
+      AllocRu z r e
         -> do g <- asks reGamma
-              AllocRu n r <$> withGamma (allocRuGamma g n r) (ruE e)
+              g' <- liftE (allocRuGamma g z r)
+              AllocRu z r <$> withGamma g' (ruE e)
       Lock z e
         -> do re <- ask
               g' <- liftE (lockGamma (reGamma re) z)
@@ -278,7 +279,7 @@ finishJoin j tvs ps body rs entry
        modify (\s -> s{ rsPassed = M.delete j (rsPassed s) })
        g <- asks reGamma
        let describe d = case nub d of
-                          [Just c@(Contents _ v _)] | all (`M.member` g) (fvV v) -> Just c
+                          [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
        return (Join j tvs (ps ++ [(r,Owned,VReuse MaybeEmpty n (describe d)) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
@@ -301,7 +302,7 @@ dropReuse x r n e
        s <- liftE (inferAVar g x >>= boxContents)
        let y = child x SContents
            -- as in `DropSpec`, both branches describe the block, so that `FillCredits` can fill it
-           desc = Just (Contents (Just (boxTag x)) (Var y) s)
+           desc = Just (Contents (Just (boxTag x)) (Just (Var y)) s)
            -- the contents are read once
            readY = if M.member y g then id else Unbox x y
        body <- dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y (V s) (Ret (Var (child x SCredit)))

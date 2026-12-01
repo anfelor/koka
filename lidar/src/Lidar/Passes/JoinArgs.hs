@@ -125,7 +125,7 @@ jaE decl outer scope expr
                isNoReuse v = case v of
                                NoReuse _ _ -> True
                                _ -> False
-               inScope (Contents _ v _) = all (`M.member` scope') (fvV v)
+               inScope (Contents _ v _) = all (`M.member` scope') (foldMap fvV v)
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
                join = Join j tvs ps' body (substJump j (\ts -> Jump j ts . kept ys) e2')
            in foldr (\(y,p,i) -> Proj (Var p) i y) join hoisted

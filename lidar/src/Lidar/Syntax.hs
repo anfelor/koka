@@ -286,9 +286,9 @@ widthBits w = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 64;
 -- denote the values they were bound to, and need not be in scope. Descriptions are local to a
 -- definition, so the parameters and results of functions carry none (`Query.signature`), and
 -- those of join points do not mention the parameters (`[join]`). A pass may forget a
--- description, or just its tag (`_; p : V`, so that code generation writes it), but never
--- invent one.
-data Contents = Contents (Maybe Int) VVal VType
+-- description, just its tag (`_; p : V`, so that code generation writes it), or just its
+-- contents (`k; _ : V`, so that code generation writes all fields), but never invent one.
+data Contents = Contents (Maybe Int) (Maybe VVal) VType
               deriving (Eq,Show)
 
 -- A full credit `◆n` holds a block, while a credit `◇n` may be empty (`no-reuse`). Likewise, a
@@ -957,14 +957,15 @@ data VExpr
   -- the branches of an `[if-unique]` can agree on it (`FillCredits`).
   | CopyRu Path Path VExpr
 
-  --   Γ, r : ◆n ⊢ e : W
-  --  ───────────────────────────────── [alloc-ru]
-  --   Γ ⊢ let @alloc r = n in e : W
+  --   Γ, z :^ Box V, r : ◆n[tag(z); _ : V] ⊢ e : W    |V| = n
+  --  ─────────────────────────────────────────────────────── [alloc-ru]
+  --   Γ, z :^ Box V ⊢ let @alloc r = z in e : W
   --
-  -- A fresh block of n bytes as a credit without description, whose contents are unknown: a
-  -- box written into it writes all fields. A credit can forget its description, so this one
+  -- Like `[copy-ru]`, but the fresh block only has the header of z: its contents are unknown,
+  -- so a box written into it writes all fields. A credit can forget its contents, so this one
   -- can stand for a described credit of the other branch of an `[if-unique]` (`FillCredits`).
-  | AllocRu Int Path VExpr
+  -- The block of z is not read.
+  | AllocRu Path Path VExpr
 
   --   Γ, z.contents :^ V, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W
   --  ──────────────────────────────────────────────────────── [lock]

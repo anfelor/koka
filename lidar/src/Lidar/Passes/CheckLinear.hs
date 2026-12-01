@@ -644,9 +644,10 @@ checkE env g js q expr
         -> do g' <- liftE (copyRuGamma g z r)
               c <- keyOf (child z SCredit)
               before (return noUse{ uPeak = M.singleton c 1 }) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e))
-      -- a fresh block, as a new root
-      AllocRu n r e
-        -> let g' = allocRuGamma g n r in roots env Owned [(r,g' M.! r)] (checkE env g' js q e)
+      -- a fresh block with the header of `z`, which does not read the block of `z`, as a new root
+      AllocRu z r e
+        -> do g' <- liftE (allocRuGamma g z r)
+              roots env Owned [(r,g' M.! r)] (checkE env g' js q e)
       -- the same for an owned box, whose block becomes a cell
       Lock z e
         -> do g' <- liftE (lockGamma g z)

@@ -72,7 +72,7 @@ annTy :: Ctx -> VType -> An VType
 annTy c = traverseReuseContents (traverse (annContents c))
 
 annContents :: Ctx -> Contents -> An Contents
-annContents c (Contents k v t) = do v' <- checkV c v t
+annContents c (Contents k v t) = do v' <- traverse (\w -> checkV c w t) v
                                     return (Contents k v' t)
 
 --------------------------------------------------------------------------
@@ -127,7 +127,7 @@ annE c expr w
                         in IfFull r <$> annE full e1 w <*> annE c e2 w
       UnboxRu z e -> UnboxRu z <$> within (unboxRuGamma gamma z) e
       CopyRu z r e -> CopyRu z r <$> within (copyRuGamma gamma z r) e
-      AllocRu n r e -> AllocRu n r <$> within (Right (allocRuGamma gamma n r)) e
+      AllocRu z r e -> AllocRu z r <$> within (allocRuGamma gamma z r) e
       Lock z e -> Lock z <$> within (lockGamma gamma z) e
       Join j tvs ps e1 e2 -> do ps' <- annParams c ps
                                 e1' <- annE (bindVars [(x,V t) | (x,_,t) <- ps'] c) e1 w

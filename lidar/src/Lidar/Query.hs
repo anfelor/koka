@@ -53,8 +53,8 @@ inferE :: Env -> Gamma -> Joins -> VExpr -> Q VType
 inferE env g js e = do mapM_ checkTy (M.elems g)
                        inferExpr env g js e
 
--- Forgetting a description, its tag, or that a credit is full or a context nonempty is allowed;
--- inventing any is not. A cell can be used as a smaller one.
+-- Forgetting a description, its tag, its contents, or that a credit is full or a context nonempty
+-- is allowed; inventing any is not. A cell can be used as a smaller one.
 expectV :: Env -> VType -> VType -> Q ()
 expectV _ expected actual
   = expect expected (forget expected actual)
@@ -69,7 +69,7 @@ expectV _ expected actual
       = VExists as (forget a (inst bs (map AVar as) b))
     forget _ t = t
     forgetDesc p q = case (p,q) of
-                       (Just (Contents Nothing _ _), Just (Contents _ v s)) -> Just (Contents Nothing v s)
+                       (Just (Contents k v _), Just (Contents l w s)) -> Just (Contents (k >> l) (v >> w) s)
                        (Just _, _) -> q
                        (Nothing, _) -> Nothing
 
@@ -151,8 +151,8 @@ inferExpr env g js expr
                         inferE env g' js e
       CopyRu z r e -> do g' <- copyRuGamma g z r
                          inferE env g' js e
-      AllocRu n r e -> do when (n < 0) (Left "negative reuse size")
-                          inferE env (allocRuGamma g n r) js e
+      AllocRu z r e -> do g' <- allocRuGamma g z r
+                          inferE env g' js e
       Lock z e -> do g' <- lockGamma g z
                      inferE env g' js e
       Join j tvs ps e1 e2
@@ -230,7 +230,7 @@ inferExpr env g js expr
 -- the descriptions in the parameters of a join point do not name its parameters
 joinDescriptions :: Name -> [(Path,Mode,VType)] -> Q ()
 joinDescriptions j ps
-  = unless (S.disjoint (S.fromList [x | (x,_,_) <- ps]) (S.fromList [root n | (_,_,p) <- ps, Contents _ v _ <- descriptions p, Path n _ <- S.toList (fvV v)]))
+  = unless (S.disjoint (S.fromList [x | (x,_,_) <- ps]) (S.fromList [root n | (_,_,p) <- ps, Contents _ v _ <- descriptions p, Path n _ <- S.toList (foldMap fvV v)]))
       (Left ("a description in the parameters of join point " ++ show j ++ " names a parameter"))
 
 -- Descriptions are local to a definition: the parameters and results of functions and
@@ -341,7 +341,7 @@ unboxRuGamma g z
        case M.lookup x g of
          Just (V s') | alphaEq s s' -> return ()
          _ -> Left ("taking the block of " ++ show z ++ " whose contents are not read")
-       return (M.insert (child z SCredit) (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Var x) s)))) (M.delete z g))
+       return (M.insert (child z SCredit) (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Just (Var x)) s)))) (M.delete z g))
 
 -- The context of the body of `[copy-ru]`: the binder is a credit with the description of the
 -- block of `z`, a new root.
@@ -349,11 +349,15 @@ copyRuGamma :: Gamma -> Path -> Path -> Q Gamma
 copyRuGamma g z r
   = do s <- inferAVar g z >>= boxContents
        n <- reuseSize s
-       return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Var (child z SContents)) s)))) g)
+       return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Just (Var (child z SContents))) s)))) g)
 
--- The context of the body of `[alloc-ru]`: a fresh full credit without description
-allocRuGamma :: Gamma -> Int -> Path -> Gamma
-allocRuGamma g n r = M.insert r (V (VReuse Full n Nothing)) g
+-- The context of the body of `[alloc-ru]`: the binder is a credit with the tag of `z` and unknown
+-- contents, a new root.
+allocRuGamma :: Gamma -> Path -> Path -> Q Gamma
+allocRuGamma g z r
+  = do s <- inferAVar g z >>= boxContents
+       n <- reuseSize s
+       return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) Nothing s)))) g)
 
 -- The context of the body of `[lock]`: as for `[unbox-ru]`, the contents `z.contents` of the
 -- box must have been read, and the box splits into them and the cell `z.credit` of its
@@ -384,13 +388,15 @@ branches _ cs = do ts <- sequence cs
                      []     -> Left "case without branches"
                      (t:rest)
                        | all (alphaEq t) rest -> return t
+                       | all (alphaEq (uncontent t) . uncontent) rest -> return (uncontent t)
                        | all (alphaEq (undescribe t) . undescribe) rest -> return (undescribe t)
                        | all (alphaEq (weaken t) . weaken) rest -> return (weaken t)
                        | otherwise -> do mapM_ (expect (erase t) . erase) rest
                                          return (erase t)
   where
-    -- disagreeing branches forget the descriptions of credits, or that credits and contexts
-    -- are full or nonempty, or both
+    -- disagreeing branches forget the contents or the descriptions of credits, or that credits
+    -- and contexts are full or nonempty, or both
+    uncontent = mapCredits id (fmap (\(Contents k _ s) -> Contents k Nothing s))
     undescribe = mapCredits id (const Nothing)
     weaken = mapCredits (const MaybeEmpty) id
     erase = mapCredits (const MaybeEmpty) (const Nothing)
@@ -450,7 +456,7 @@ checkReuseTy ty = case ty of
                        case p of
                          Nothing -> return ()
                          Just (Contents k v s) -> do when (maybe False (< 0) k) (Left "reuse contents with an invalid tag")
-                                                     structural v
+                                                     mapM_ structural v
                                                      noHeapCredit s
                                                      m <- reuseSize s
                                                      unless (n == m) (Left "reuse contents do not match the block size")

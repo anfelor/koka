@@ -145,7 +145,7 @@ reuseA val
                       v' <- reuseV v
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
-                        V (VReuse _ _ (Just (Contents _ old _))) -> restore g facts old v'
+                        V (VReuse _ _ (Just (Contents _ (Just old) _))) -> restore g facts old v'
                         _ -> v'))
       Lam ps r e -> Lam ps r <$> local (\(env,g,_) -> (env,lamGamma ps e g,M.empty)) (reuseE e)
       _ -> descendA pure reuseA reuseV val
