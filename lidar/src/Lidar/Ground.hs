@@ -10,10 +10,10 @@
   static data, without code that runs when the module is initialised.
 
   A value is *ground* if it is built only from literals (strings, characters and integers),
-  units, injections, tuples, boxes, top-level functions and the variables of the chain, through the run-time no-ops (`ptr`, `roll`, `up`, ...).
+  units, injections, tuples, boxes, capture-free closures and the variables of the chain, through the run-time no-ops (`ptr`, `roll`, `up`, ...).
   The body of a ground `DefVal` is a chain of `let`s and `let cast`s of ground values, or of calls that the
   client folds at compile time (`Lean`'s `Name.mkStr`, for instance), and of `let glob`s of ground
-  globals, ending in a ground value.
+  globals, ending in a ground value or a foldable call.
   The dups of the chain are left out: static data is never freed, so its reference counts are
   stuck, and a value shared by several fields is written once. A ground value cannot have
   effects or diverge, so writing it statically never changes the meaning of a program.
@@ -32,11 +32,12 @@ import qualified Data.Set as S
 import Data.Maybe( mapMaybe )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Traversal( fvA )
 import Lidar.Types( inst )
 
 -- | The body of a ground value: its bindings, in order, and its result. The values of the
 -- bindings and the result only use the variables bound before them.
-data Ground = Ground{ groundBinds :: [(Path,VType,GroundBind)], groundResult :: VVal }
+data Ground = Ground{ groundBinds :: [(Path,VType,GroundBind)], groundResult :: GroundBind }
             deriving (Show)
 
 data GroundBind = GValue VVal               -- ^ a ground value
@@ -81,9 +82,8 @@ bindVals b = case b of
 groundBody :: (Name -> Bool) -> Sigs -> S.Set Name -> VExpr -> Maybe Ground
 groundBody foldable sigs globals body
   = do (binds,res) <- chain body
-       GValue v <- Just res
-       _ <- checkBinds S.empty binds
-       if groundV (S.fromList [x | (x,_,_) <- binds]) v then Just (Ground binds v) else Nothing
+       bound <- checkBinds S.empty binds
+       if all (groundV bound) (bindVals res) then Just (Ground binds res) else Nothing
   where
     chain e = case e of
                 Ret v -> Just ([], GValue v)
@@ -135,7 +135,7 @@ groundV bound = gv
              Constant _ -> True
              Scalar _ -> False
              OpenCon{} -> False
-             Lam{} -> False
+             Lam{} -> S.null (fvA a)
              BoxAt{} -> False
     groundLit lit = case lit of
                       LitSmallInt _ -> True

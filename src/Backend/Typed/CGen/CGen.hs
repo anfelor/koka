@@ -1409,18 +1409,20 @@ staticValues prog
 staticValue :: SCtx -> VType -> Ground -> [Doc] -> G (Doc,[Doc],[Doc])
 staticValue sc0 t (Ground binds res) blocks0
   = do (sc,blocks) <- foldM bind (sc0,blocks0) binds
-       (ls,blocks') <- staticLeaves sc blocks res
+       (ls,blocks') <- binding sc blocks res
        ct <- ctype t
        ini <- staticInit ct ls
        return (ini,ls,blocks')
   where
     bind (sc,blocks) (x,tx,b)
+      = do (ls,blocks') <- binding sc blocks b
+           return (sc{ scLocals = M.insert x ls (scLocals sc), scGamma = M.insert x (V tx) (scGamma sc) }, blocks')
+    binding sc blocks b
       = case b of
-          GValue v -> do (ls,blocks') <- staticLeaves sc blocks v
-                         return (sc{ scLocals = M.insert x ls (scLocals sc), scGamma = M.insert x (V tx) (scGamma sc) }, blocks')
+          GValue v -> staticLeaves sc blocks v
           GCall f _ _ -> failG ("cannot fold " ++ show f)
           GGlob g _ -> do ls <- maybe (failG ("not static: " ++ show g)) return (M.lookup g (scGlobals sc))
-                          return (sc{ scLocals = M.insert x ls (scLocals sc), scGamma = M.insert x (V tx) (scGamma sc) }, blocks)
+                          return (ls,blocks)
 
 -- the C constants of the leaves of a ground value, and the blocks written so far with its own
 staticLeaves :: SCtx -> [Doc] -> VVal -> G ([Doc],[Doc])
