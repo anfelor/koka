@@ -722,7 +722,8 @@ splitTypeApp expr
 instArgs :: Type -> [Type] -> E [AType]
 instArgs gtp tys
   = do e <- env
-       tr (elabArgs (envNT e) (fst (splitForall gtp)) tys)
+       let (tvs,body) = splitForall gtp
+       tr (elabInstArgs (envNT e) tvs body tys)
 
 splitForall :: Type -> ([TypeVar],Type)
 splitForall tp

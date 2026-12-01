@@ -10,7 +10,7 @@
 -- Koka-to-IR type translation and constructor metadata.
 module Backend.Typed.Elab.TypeInfo( Tr
                                   , elabType, elabFunType, elabScheme, needsToken
-                                  , isValueInfo, elabArgs
+                                  , isValueInfo, elabArgs, elabInstArgs
                                   , conIndex, conFieldTypes, conFieldNames, schemeFieldTypes, conCount, conShape, conExists
                                   , isLazyInfo, lazyIndirectIndex
                                   , dataInfoOf, valueBody, valueDecl, kType, primType
@@ -26,6 +26,7 @@ import Common.Syntax( dataDefIsValue )
 import Kind.Kind( Kind, kindStar, hasKindStarResult, isKindStar, extractKindFun )
 import Kind.Newtypes
 import Type.Type
+import qualified Type.TypeVar as TV
 import Common.NamePrim( nameTpDiv )
 import Core.Core( isMonEffect )
 import Lidar.Syntax
@@ -43,14 +44,24 @@ tvarStar tv = hasKindStarResult (typevarKind tv)
 tvarId :: TypeVar -> TVar
 tvarId = typevarId
 
+-- The calling convention of function types. Effects are erased, so a function type inside a
+-- type argument (`list<(int) -> int>`) is `Uniform`: it takes the token and may return null
+-- whatever its effect, as it equals the instance of an effect-polymorphic one
+-- (`list<(a) -> e a>` at `e := total`). Elsewhere it is `Direct`, chosen by its effect.
+data Conv = Direct | Uniform
+          deriving Eq
+
 elabType :: Newtypes -> Type -> Tr VType
-elabType nt tp
+elabType = elabTypeC Direct
+
+elabTypeC :: Conv -> Newtypes -> Type -> Tr VType
+elabTypeC c nt tp
   = case tp of
-      TSyn _ _ t     -> elabType nt t
+      TSyn _ _ t     -> elabTypeC c nt t
       TVar tv | tvarStar tv -> Right (varV (tvarId tv))
-      TFun _ _ _     -> VPtr <$> elabFunType nt tp
-      TForall tvs rho | not (any tvarStar tvs) -> elabType nt rho
-      TForall tvs rho -> do t <- elabType nt rho
+      TFun _ _ _     -> VPtr <$> elabFunTypeC c nt tp
+      TForall tvs rho | not (any tvarStar tvs) -> elabTypeC c nt rho
+      TForall tvs rho -> do t <- elabTypeC c nt rho
                             case t of
                               _ | not (any (`elem` map tvarId tvs) (ftv t)) -> Right t
                               VPtr a -> Right (VPtr (forallA (map tvarId (filter tvarStar tvs)) a))
@@ -77,14 +88,20 @@ elabHigher nt tp
 -- (`Core.isMonType`), may be the dummy of a yield (`W?`). A function whose effect is more than
 -- `div` (`needsToken`, which every effect that may yield needs) takes the effect token as its
 -- last parameter and returns it as the last field of its result (`Types.withToken`).
+-- Inside a type argument, every function type takes the token and may return null (`Conv`).
 elabFunType :: Newtypes -> Type -> Tr AType
-elabFunType nt tp
+elabFunType = elabFunTypeC Direct
+
+elabFunTypeC :: Conv -> Newtypes -> Type -> Tr AType
+elabFunTypeC c nt tp
   = case tp of
-      TSyn _ _ t      -> elabFunType nt t
-      TForall tvs rho -> forallA (map tvarId (filter tvarStar tvs)) <$> elabFunType nt rho
-      TFun pars eff res -> AFun <$> ((++ [(Owned,VToken) | needsToken eff]) <$> mapM (\(_,t) -> (,) Owned <$> elabType nt t) pars)
-                                <*> ((if needsToken eff then withToken else id) . (if isMonEffect eff then orNull else id) <$> elabType nt res)
-      _ -> do t <- elabType nt tp
+      TSyn _ _ t      -> elabFunTypeC c nt t
+      TForall tvs rho -> forallA (map tvarId (filter tvarStar tvs)) <$> elabFunTypeC c nt rho
+      TFun pars eff res -> let token = c == Uniform || needsToken eff
+                               mayNull = c == Uniform || isMonEffect eff
+                           in AFun <$> ((++ [(Owned,VToken) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
+                                   <*> ((if token then withToken else id) . (if mayNull then orNull else id) <$> elabTypeC c nt res)
+      _ -> do t <- elabTypeC c nt tp
               case t of
                 VPtr a -> Right a
                 _      -> Left ("quantification over a non-pointer type: " ++ show t)
@@ -148,8 +165,30 @@ elabArgsK nt kinds args = sequence [elabArg nt k arg | (k,arg) <- zip kinds args
 
 elabArg :: Newtypes -> Kind -> Type -> Tr AType
 elabArg nt k arg
-  | isKindStar k = rep <$> elabType nt arg
+  | isKindStar k = rep <$> elabTypeC Uniform nt arg
   | otherwise    = elabHigher nt arg
+
+-- The arguments of a type application of a value of type `forall tvs. body`. A type variable
+-- that no type argument in `body` contains is instantiated at the `Direct` convention, as its
+-- instance only replaces it outside type arguments: `id<(int) -> int>` takes the function as it is.
+elabInstArgs :: Newtypes -> [TypeVar] -> Type -> [Type] -> Tr [AType]
+elabInstArgs nt tvs body args
+  = sequence [inst tv arg | (tv,arg) <- zip tvs args, hasKindStarResult (typevarKind tv)]
+  where
+    nested = inArgs body
+    inst tv arg
+      | isKindStar (typevarKind tv) && tv `notElem` nested = rep <$> elabType nt arg
+      | otherwise = elabArg nt (typevarKind tv) arg
+
+-- the type variables that occur in type arguments of a type
+inArgs :: Type -> [TypeVar]
+inArgs tp
+  = case tp of
+      TSyn _ _ t        -> inArgs t
+      TForall _ t       -> inArgs t
+      TFun pars _ res   -> concatMap (inArgs . snd) pars ++ inArgs res
+      TApp t args       -> inArgs t ++ concatMap (TV.tvsList . TV.ftv) args
+      _                 -> []
 
 isValueInfo :: DataInfo -> Bool
 isValueInfo info = dataDefIsValue (dataInfoDef info) || dataInfoName info == nameTpUnit
