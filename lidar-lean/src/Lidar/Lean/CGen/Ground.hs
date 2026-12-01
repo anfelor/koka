@@ -97,40 +97,40 @@ data Val = Val{ valLeaves :: [GLeaf], valStr :: Maybe String, valHash :: Maybe W
 leavesOnly :: [GLeaf] -> Val
 leavesOnly ls = Val ls Nothing Nothing
 
--- `cxFun`: the C name of a function, for a closure
-data Ctx = Ctx{ cxEnv :: Env, cxFun :: Name -> Maybe String, cxBase :: String }
+-- The enclosing C generator writes closure wrappers and their static objects.
+data Ctx s = Ctx{ cxEnv :: Env, cxClosure :: AVal -> s -> Either String (String,s), cxBase :: String }
 
 -- the declarations written so far (last first), the next number of an object, the values of the
 -- globals and of the bindings of the current value, and the types of the bindings
-data St = St{ stDecls :: [String], stNext :: Int, stGlobals :: M.Map Name Val
+data St s = St{ stClosures :: s, stDecls :: [String], stNext :: Int, stGlobals :: M.Map Name Val
             , stLocals :: M.Map Path Val, stGamma :: Gamma }
 
-type G a = M Ctx St a
+type G s a = M (Ctx s) (St s) a
 
 -- | The static objects of the ground values of a lowered program that can be written statically
 -- (each before the objects that point to it), and the prototype and the definition of each of
--- these values, given the C names of functions (for closures) and of values, and the values
+-- these values, given the closure emitter, the C names of values, and the values
 -- that are local to the module (static). A value that cannot be written, or that refers to one
 -- that cannot, is initialised as before.
-groundDecls :: Env -> (Name -> Maybe String) -> M.Map Name String -> (Name -> Bool) -> Program -> ([String], M.Map Name (String,String))
-groundDecls env funName cnames local prog = go (groundOrder grounds) (St [] 0 M.empty M.empty M.empty) M.empty
+groundDecls :: Env -> (AVal -> s -> Either String (String,s)) -> M.Map Name String -> (Name -> Bool) -> Program -> s -> ([String], M.Map Name (String,String),s)
+groundDecls env closure cnames local prog initial = go (groundOrder grounds) (St initial [] 0 M.empty M.empty M.empty) M.empty
   where
     grounds = groundValues foldable prog
     types = M.fromList [(x,t) | DefVal x _ _ t _ <- progDefs prog]
-    go [] st protos = (reverse (stDecls st), protos)
+    go [] st protos = (reverse (stDecls st), protos, stClosures st)
     go (x:xs) st protos
       = case M.lookup x cnames of
-          Just cname | Right ((rt,c),st') <- runM (writeValue x (types M.! x) (grounds M.! x)) (Ctx env funName cname) st
+          Just cname | Right ((rt,c),st') <- runM (writeValue x (types M.! x) (grounds M.! x)) (Ctx env closure cname) st
             -> let decl = (if local x then "static " else "LEAN_EXPORT ") ++ rt ++ " " ++ cname
                in go xs st' (M.insert x (decl ++ ";", decl ++ " = " ++ c ++ ";") protos)
           _ -> go xs st protos
 
 -- the C type and the initialiser of a ground value
-writeValue :: Name -> VType -> Ground -> G (String,String)
+writeValue :: Name -> VType -> Ground -> G s (String,String)
 writeValue x t (Ground binds res)
   = do modify (\st -> st{ stNext = 0, stLocals = M.empty, stGamma = M.empty })
        mapM_ bind binds
-       v <- genVal res
+       v <- binding t res
        ls <- liftE (mapM leafOf (leaves t))
        modify (\st -> st{ stGlobals = M.insert x v (stGlobals st) })
        case (ls, valLeaves v) of
@@ -138,11 +138,12 @@ writeValue x t (Ground binds res)
          ([],[]) -> return ("lean_object*", tagged 0)
          _ -> fail "a value with several leaves"
   where
-    bind (y,ty,b) = do v <- case b of
-                              GValue w -> genVal w
-                              GCall f _ vs -> foldCall ty f vs
-                              GGlob g _ -> gets (M.lookup g . stGlobals) >>= maybe (fail ("not static: " ++ show g)) return
+    bind (y,ty,b) = do v <- binding ty b
                        modify (\st -> st{ stLocals = M.insert y v (stLocals st), stGamma = M.insert y (V ty) (stGamma st) })
+    binding ty b = case b of
+                     GValue w -> genVal w
+                     GCall f _ vs -> foldCall ty f vs
+                     GGlob g _ -> gets (M.lookup g . stGlobals) >>= maybe (fail ("not static: " ++ show g)) return
 
 leafC :: GLeaf -> String
 leafC g = case g of
@@ -153,7 +154,7 @@ leafC g = case g of
 tagged :: Integer -> String
 tagged n = "((lean_object*)(((size_t)(" ++ show n ++ ") << 1) | 1))"
 
-genVal :: VVal -> G Val
+genVal :: VVal -> G s Val
 genVal val
   = case val of
       Var x -> do v <- gets (M.lookup x . stLocals)
@@ -175,7 +176,7 @@ genVal val
       _ -> fail ("not a static value: " ++ show val)
 
 -- an object with the tag of the alternative that it is an injection into
-genObj :: Int -> AVal -> G String
+genObj :: Int -> AVal -> G s String
 genObj tag val
   = case val of
       UnitA -> return (tagged (toInteger tag))
@@ -187,11 +188,12 @@ genObj tag val
                   ls <- liftE (mapM leafOf (leaves t))
                   fs <- genVal v
                   ctorObject tag ls (valLeaves fs)
-      Fun f -> closureObject f
+      Fun{} -> closureObject val
+      Lam{} -> closureObject val
       _ -> fail ("not a static object: " ++ show val)
 
 -- a new static object of a C type with an initialiser, as a constant `lean_object*`
-object :: String -> String -> G String
+object :: String -> String -> G s String
 object ctype body
   = do base <- cxBase <$> ask
        n <- gets stNext
@@ -205,7 +207,7 @@ header size other tag = "{.m_rc = 0, .m_cs_sz = " ++ size ++ ", .m_other = " ++ 
 -- A constructor object: its objects, `usize` fields and other scalars in the slots of
 -- `CGen.Layout.payload`, the scalars as bytes in words of 8 (`LEAN_SCALAR_PTR_LITERAL`), and its
 -- spill objects, which are written first.
-ctorObject :: Int -> [Leaf] -> [GLeaf] -> G String
+ctorObject :: Int -> [Leaf] -> [GLeaf] -> G s String
 ctorObject tag ls gs
   = do pl <- liftE (payload ls)
        if length gs /= length ls then fail "a constructor object with the wrong number of fields" else do
@@ -235,18 +237,14 @@ ctorObject tag ls gs
                                                     return (Right [(off + j, (n `shiftR` (8*j)) .&. 0xff) | j <- [0 .. k-1]])
                    _ -> fail "a field that does not match its slot"
 
--- a top-level function as a closure without arguments (as `CGen.genFun`)
-closureObject :: Name -> G String
-closureObject f
-  = do cx <- ask
-       case (M.lookup f (envSigs (cxEnv cx)), cxFun cx f) of
-         (Just (SigFun _ ps _ r _), Just cname) ->
-           do pls <- liftE (mapM (mapM leafOf . leaves . snd) ps)
-              rls <- liftE (mapM leafOf (leaves r))
-              if all (== [LObj]) (rls : pls) && length ps <= 16
-                then object "lean_closure_object" (closureInit cname (length ps))
-                else fail ("the function " ++ show f ++ " as a closure")
-         _ -> fail ("unknown function " ++ show f)
+-- A static closure, using the same wrapper and calling convention as an ordinary value.
+closureObject :: AVal -> G s String
+closureObject val
+  = do gen <- cxClosure <$> ask
+       st <- gets stClosures
+       (obj,st') <- liftE (gen val st)
+       modify (\s -> s{ stClosures = st' })
+       return obj
 
 -- | The initialiser of a static closure object without arguments, given its C function and
 -- its arity.
@@ -255,7 +253,7 @@ closureInit fn arity
   = "{.m_header = " ++ header "sizeof(lean_closure_object)" 0 245 ++ ", .m_fun = (void*)" ++ fn
     ++ ", .m_arity = " ++ show arity ++ ", .m_num_fixed = 0, .m_objs = {}}"
 
-stringObject :: String -> G String
+stringObject :: String -> G s String
 stringObject s
   = let (lit,size,len) = cString s
     in object "lean_string_object" ("{.m_header = " ++ header "0" 0 249 ++ ", .m_size = " ++ show (size + 1) ++ ", .m_capacity = "
@@ -263,7 +261,7 @@ stringObject s
 
 -- A folded call: the conversion of a literal to a scalar, or the constructor of a name, whose
 -- object holds its prefix, its last component and its hash.
-foldCall :: VType -> Name -> [VVal] -> G Val
+foldCall :: VType -> Name -> [VVal] -> G s Val
 foldCall t f vs
   | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VRaw r <- t
   = return (leavesOnly [GScalar (n `mod` (2 ^ (8 * maybe 8 id (scalarSize r))))])
@@ -274,10 +272,10 @@ foldCall t f vs
   = do pv <- genVal p
        sv <- genVal s
        strName pv sv
-  | f == nameNum, [p, v] <- vs, Just n <- intValue v
+  | f == nameNum, [p, v] <- vs, Just n <- intValue v, n >= 0, n < 2^(63 :: Int)
   = do pv <- genVal p
        h <- prefixHash pv
-       name 2 pv (GObj (tagged n)) (mixHash h (if n < 2^(64 :: Int) then fromInteger n else 17))
+       name 2 pv (GObj (tagged n)) (mixHash h (fromInteger n))
   | otherwise = fail ("cannot fold " ++ show f)
   where
     anonymous = Val [GObj (tagged 0)] Nothing (Just anonymousHash)

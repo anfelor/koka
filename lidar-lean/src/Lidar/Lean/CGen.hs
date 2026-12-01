@@ -109,7 +109,7 @@ convert from to e
 -- The generation monad
 ------------------------------------------------------------------------------
 
--- the next fresh number, the definitions of closures, and the static closure object of each C
+-- the next fresh number, the definitions of closures (last first), and the static closure object of each C
 -- function that a closure without captures calls
 data St = St{ stUniq :: Int, stLams :: [C], stClosures :: M.Map String String }
 
@@ -376,7 +376,7 @@ genFun cx f
                        xs <- mapM (const (fresh "a")) ps
                        let (params,loads) = closureParams [if t == VToken then "_world" else x | (x,(_,t)) <- zip xs ps]
                        e <- callExpr tgt [(t, if t == VToken then [] else [(LObj,x)]) | (x,(_,t)) <- zip xs ps] rls
-                       modify (\st -> st{ stLams = stLams st ++ ["static lean_object*" <+> text (call fn params) <+> block (loads ++ [text ("return " ++ e ++ ";")])] })
+                       modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ [text ("return " ++ e ++ ";")])) : stLams st })
                        staticClosure fn (length ps)
       _ -> fail ("unknown function " ++ show f)
 
@@ -394,7 +394,7 @@ staticClosure fn arity
          Just o -> return o
          Nothing -> do n <- fresh "lt_clo"
                        let o = "((lean_object*)&" ++ n ++ ")"
-                       modify (\st -> st{ stLams = stLams st ++ [text ("static const lean_closure_object " ++ n ++ " = " ++ closureInit fn arity ++ ";")]
+                       modify (\st -> st{ stLams = text ("static const lean_closure_object " ++ n ++ " = " ++ closureInit fn arity ++ ";") : stLams st
                                         , stClosures = M.insert fn o (stClosures st) })
                        return o
 
@@ -413,7 +413,7 @@ closureParams args
 -- objects) and the parameters, which are objects, in an array if they are more than a closure
 -- passes one by one. Applying it consumes the closure and passes the captures owned, as the
 -- closure's body owns them. A token parameter is Lean's world, which the body ignores. The
--- lambdas without captures are functions (`Passes.LiftLams`), except polymorphic ones.
+-- globals extracted by `Passes.Closed` can contain lambdas whose former captures are now globals.
 genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G String
 genLam cx ps r e
   = do let caps = S.toList (fvA (Lam ps r e))
@@ -431,9 +431,10 @@ genLam cx ps r e
          body <- genE cx{ cxGamma = M.union (M.fromList [(x,V t) | (x,_,t) <- ps]) (cxGamma cx), cxJoins = M.empty } DReturn e
          let (params,loadArgs) = closureParams (cs ++ [if t == VToken then "_world" else localName x | (x,_,t) <- ps])
              loads = loadArgs ++ [text (cType l ++ " " ++ n ++ " = " ++ convert LObj l c ++ ";") | ((l,n),c) <- zip fixed cs]
-         modify (\st -> st{ stLams = stLams st ++ ["static lean_object*" <+> text (call fn params) <+> block (loads ++ body)] })
-         c <- fresh "clo"
-         return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ fn, show arity, show (length fixed)] ++ ";")
+         modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ body)) : stLams st })
+         if null fixed then staticClosure fn arity else do
+           c <- fresh "clo"
+           return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ fn, show arity, show (length fixed)] ++ ";")
                            : [call "lean_closure_set" [c, show i, convert l LObj n] ++ ";" | (i,(l,n)) <- zip [0 :: Int ..] fixed]) c)
 
 ------------------------------------------------------------------------------
@@ -1012,7 +1013,7 @@ prelude
 -- definitions that could not be generated.
 cgenModule :: D.Dump -> Program -> Either [String] String
 cgenModule d prog
-  = case runM (mapM genOne (progDefs prog)) () (St 0 [] M.empty) of
+  = case runM (mapM genOne (progDefs prog)) () groundState of
       Left err -> Left [err]
       Right (rs,st)
         | errs@(_:_) <- [e | Left e <- rs] ++ [D.declName x ++ ": " ++ e | (x,Left e) <- declInits] -> Left errs
@@ -1045,8 +1046,8 @@ cgenModule d prog
                             ++ prelude
                             ++ prototypes d
                             ++ [p | (p,_,_) <- ok]
+                            ++ reverse (stLams st)
                             ++ map text gdecls
-                            ++ stLams st
                             ++ [c | (_,c,_) <- ok]
                             ++ concatMap boxedFn [x | x <- D.dumpDecls d, defined x]
                             ++ initFns (D.dumpInits d) (concat [inits M.! x | x <- initOrder roots uses (M.keysSet inits)])
@@ -1065,7 +1066,9 @@ cgenModule d prog
     declInits = [(x, declInitCode tgts x) | x <- D.dumpDecls d]
     cnames = M.union (M.fromList [(leanName (D.declName x), D.linkCName (D.declLink x)) | x <- D.dumpDecls d]) made
     -- the static objects of the values written as static data, and their prototypes and definitions
-    (gdecls,gvals) = groundDecls env (\f -> M.lookup f tgts >>= directFun) cnames (`M.member` closed) prog
+    (gdecls,gvals,groundState) = groundDecls env closure cnames (`M.member` closed) prog (St 0 [] M.empty)
+    closure val = runM (genA cx 0 val) ()
+    cx = Ctx env tgts M.empty M.empty (beatsOf d prog (M.keysSet closed)) onDemand S.empty
     -- the declarations that have a C function: the externs, and the functions that lowering kept
     funs = S.fromList [f | DefFun{ defName = f } <- progDefs prog]
     defined x = case D.declValue x of
