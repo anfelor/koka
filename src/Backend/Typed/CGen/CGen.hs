@@ -174,12 +174,20 @@ ctOf (V t) = ctype t
 ctOf (A _) = return CBox
 
 -- Translate a binary shape decision using the pointer bit when it identifies
--- the two sides; otherwise the decision uses their tag intervals.
+-- the two sides; otherwise the decision uses their tag intervals. Like Koka's C
+-- backend, a side that is a single constructor without fields is compared with its
+-- encoding instead: C compilers lay out a loop around this test better.
 pointerTest :: Doc -> AType -> AType -> Maybe Doc
 pointerTest ve left right
-  = case (shapeIsHeap left,shapeIsHeap right) of
-      (Just l,Just r) | l /= r -> Just ((if l then empty else "!") <.> "kk_datatype_is_ptr(kk_datatype_unbox(" <.> ve <.> "))")
+  = case (left,right,shapeIsHeap left,shapeIsHeap right) of
+      (ASum [(i,AUnit)],_,_,Just True) -> Just (singletonTest ve i)
+      (_,ASum [(i,AUnit)],Just True,_) -> Just ("!" <.> singletonTest ve i)
+      (_,_,Just l,Just r) | l /= r -> Just ((if l then empty else "!") <.> "kk_datatype_is_ptr(kk_datatype_unbox(" <.> ve <.> "))")
       _ -> Nothing
+
+-- whether a boxed sum is the immediate constructor i
+singletonTest :: Doc -> Int -> Doc
+singletonTest ve i = "kk_datatype_has_singleton_tag(kk_datatype_unbox(" <.> ve <.> ")," <.> int (kkTag i) <.> ")"
 
 -- values
 
@@ -1163,9 +1171,14 @@ twoWay cx expr
       _ -> failG "twoWay: not a test with two alternatives"
   where
     alias v x t = (x,t,declare "kk_box_t" x (localName v))
+    -- an immediate constructor is compared with its encoding, as by Koka's C backend
     tagged v i x y = do t <- tyOfName cx v
                         [[ti],[to]] <- liftC (altTypes (cxEnv cx) t expr)
-                        return (tagRead t (localName v) <+> "==" <+> int (kkTag i),alias v x ti,alias v y to)
+                        let ve = localName v
+                            test = case ti of
+                                     A AUnit -> singletonTest ve i
+                                     _ -> tagRead t ve <+> "==" <+> int (kkTag i)
+                        return (test,alias v x ti,alias v y to)
 
 -- The final arm of an exhaustive boxed case is the default, so that the switch
 -- needs no unreachable case (without emitting its body twice).
