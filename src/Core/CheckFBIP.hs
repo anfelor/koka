@@ -38,7 +38,7 @@ import qualified Core.Core as Core
 import Core.Pretty
 import Core.CoreVar
 import Core.Borrowed ( Borrowed, borrowedLookup, borrowedLookupFip )
-import Common.NamePrim (nameEffectEmpty, nameTpDiv, nameEffectOpen, nameUnreachableFun, nameTpException, nameTpPartial, nameTrue,
+import Common.NamePrim (nameEffectEmpty, nameTpDiv, nameEffectOpen, nameImpossible, nameTpException, nameTpPartial, nameTrue,
                         nameCCtxSetCtxPath, nameFieldAddrOf, nameTpInt,
                         nameLazyMemoizeTarget,nameLazyLeave,nameLazyEnter,nameLazyMemoize, nameCoreDebug)
 import Data.Ratio
@@ -181,19 +181,20 @@ chkGuard (Guard test expr)
          withNonTail $ chkExpr test
        writeOutput out
 
--- | We ignore branches that call `std/core/debug/unreachable` (possibly through `open`), whatever
--- their patterns: the match compiler may have replaced a `_` by the remaining constructors.
--- An incomplete match is checked like any other: its `error-pattern` call is not `fip`.
+-- | We ignore branches that end in a call of `std/core/debug/impossible` (possibly through `open`,
+-- after bindings of its arguments), whatever their patterns: the match compiler may have replaced
+-- a `_` by the remaining constructors. Such a path aborts and never returns.
 isUnreachableBranch :: Branch -> Bool
 isUnreachableBranch (Branch _ [Guard (Con gname _) body])
-  = getName gname == nameTrue && isUnreachableCall body
+  = getName gname == nameTrue && isImpossibleCall body
 isUnreachableBranch b = False
 
-isUnreachableCall :: Expr -> Bool
-isUnreachableCall expr
+isImpossibleCall :: Expr -> Bool
+isImpossibleCall expr
   = case expr of
-      App (TypeApp (Var (TName fnname _) _) _) [] -> fnname == nameUnreachableFun
-      App (App (TypeApp (Var open _) _) [f]) [] | getName open == nameEffectOpen -> isUnreachableCall (App f [])
+      Let _ body -> isImpossibleCall body
+      App (TypeApp (Var (TName fnname _) _) _) _ -> fnname == nameImpossible
+      App (App (TypeApp (Var open _) _) [f]) args | getName open == nameEffectOpen -> isImpossibleCall (App f args)
       _ -> False
 
 bindPattern :: (Pattern, Type) -> Output -> Chk Output

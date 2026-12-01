@@ -17,7 +17,7 @@ lazy type stream<a>
         match xs
           SNil        -> SCons(y,acc)
           SCons(x,xx) -> SCons(x,SRotate(xx,Pair(ys,SCons(y,acc))))
-      _ -> unreachable()
+      _ -> impossible("SRotate")
 
 value type queue<a>
   Queue( front : stream<a>, rear : list<a>, sched : stream<a> )
