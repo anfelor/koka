@@ -923,11 +923,11 @@ genE cx dest expr
                           _ -> failG ("application of " ++ show ft)
               pcts <- mapM ctype (passed ps ps)
               rct  <- ctype r
-              args <- mapM (genV cx) (passed ps vs)
+              (decls,args) <- unzip <$> mapM (namedArg cx) (zip pcts (passed ps vs))
               fx <- fresh "fn"
               let call = "kk_function_call(" <.> cty rct <.> ",(kk_function_t" <.> hcat [", " <.> cty ct | ct <- pcts] <.> ", kk_context_t*),"
                          <.> fx <.> ",(" <.> fx <.> hcat [", " <.> a | a <- args] <.> ", _ctx),_ctx)"
-              return [block (("kk_function_t" <+> fx <+> "= kk_datatype_unbox(" <.> localName f <.> ");") : assignTo dest rct call)]
+              return [block (concat decls ++ ("kk_function_t" <+> fx <+> "= kk_datatype_unbox(" <.> localName f <.> ");") : assignTo dest rct call)]
       Proj v i x e -> genProjection cx dest v i x e
       -- the value is bound before the test, which only a niche needs (`niche`): a full value, or
       -- one that admits null, takes the value branch
@@ -1208,6 +1208,31 @@ genCall cx dest f tys vs
        rct <- ctype r
        args <- mapM (genV cx) (passed ps vs)
        return (assignTo dest rct (text (cName f) <.> "(" <.> hcat [a <.> ", " | a <- args] <.> "_ctx)"))
+
+-- An argument of an indirect call is evaluated into a local before the call: `kk_function_call`
+-- loads the target first, which C compilers would otherwise keep live across the evaluation
+-- of the argument (an allocation, say). Names and constants are passed as they are.
+namedArg :: Ctx -> (CT,VVal) -> G ([Doc],Doc)
+namedArg cx (ct,v)
+  = do e <- genV cx v
+       if isImmediate v
+         then return ([],e)
+         else do a <- fresh "a"
+                 return ([cty ct <+> a <+> "=" <+> e <.> ";"],a)
+  where
+    isImmediate val
+      = case val of
+          Var _ -> True
+          UnitV -> True
+          Lit _ -> True
+          NoReuse _ _ -> True
+          Null _ -> True
+          Hole -> True
+          TyApp w _ -> isImmediate w
+          Up w -> isImmediate w
+          Some w -> isImmediate w
+          Pack _ _ w -> isImmediate w
+          _ -> False
 
 -- assign the arguments to the parameters through temporaries, as they may read the parameters
 parallelAssign :: [(Path,VType)] -> [Doc] -> G [Doc]
