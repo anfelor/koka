@@ -1,0 +1,7 @@
+typed fip after reuse: cgen/fip-impossible/swap-head: fip fun: dropping xs@deref@roll@Cons causes deallocation
+typed fip after reuse: cgen/fip-impossible/swap-head2: fip fun: dropping xs@deref@roll@Cons causes deallocation
+typed fip after reuse: cgen/fip-impossible/swap-head-partial: fip fun: dropping xs@deref@roll@Cons causes deallocation
+typed fip after reuse: cgen/fip-impossible/swap-head-partial: fip fun: calling a non-fip function: std/core/exn/error-pattern
+typed fip after match: cgen/fip-impossible/swap-head: fip fun: dropping xs@deref@roll@hi@Cons causes deallocation
+typed fip after match: cgen/fip-impossible/swap-head2: fip fun: dropping xs@deref@roll@hi@Cons causes deallocation
+typed fip after match: cgen/fip-impossible/swap-head-partial: fip fun: dropping xs@deref@roll@hi@Cons causes deallocation
