@@ -23,9 +23,8 @@
   description in the join body). A recursive join point is sunk in the same way, so that
   `JoinArgs` can capture a borrowed variable that the branch of its entry jumps binds.
 
-  The join body is closed except for the variables that `JoinArgs` captures, which it
-  introduces later. It stays outside the binders of its free variables and outside a join
-  that it jumps to or that shadows it.
+  A join point stays outside the binders of the free variables of its body and outside a
+  join that it jumps to or that shadows it.
 -}
 module Lidar.Passes.SinkJoins( sinkJoinsProgram ) where
 

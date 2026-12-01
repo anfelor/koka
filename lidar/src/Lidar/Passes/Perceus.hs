@@ -57,9 +57,12 @@
   `[if-yielding]` moves its token, and each branch owns its new token.
 
   A closure captures its free variables, and its body is closed: it holds references to its
-  captures and owned parameters, and nothing is used after it. The body of a join point is
-  closed as well; a jump is like a call, but nothing follows it. Nothing is dropped before
-  `unreachable`, which consumes everything.
+  captures and owned parameters, and nothing is used after it. A join point captures the
+  topmost variables that its body uses (`captures`): a jump is like a call that passes them
+  as owned operands after its arguments (borrowed where they hold no references), and nothing
+  follows it. The body of a join point holds references to its captures and owned
+  parameters, and nothing is used after it. Nothing is dropped before `unreachable`, which
+  consumes everything.
 -}
 module Lidar.Passes.Perceus( perceusProgram ) where
 
@@ -71,7 +74,7 @@ import Data.Functor.Identity( runIdentity )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvV, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
+import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
 import Lidar.Passes.Common( letGlobs, paramModes, prefixes, trivialTy, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
@@ -82,10 +85,11 @@ type VarSet = S.Set Path
 -- The variables used after a point of the program, closed under `needs`.
 type Live = VarSet
 
--- `peJoins`: the parameter modes of the join points in scope; `peBorrowed`: the borrowed roots
--- (borrowed parameters, the binders of destructurings of values that are not variables, and
--- those of `[let-glob]`); `pePersistent`: the binders of `[let-glob]` in the definition
-data PEnv = PEnv{ peEnv :: Env, peGamma :: Gamma, peJoins :: M.Map Name [Mode], peBorrowed :: S.Set Name, pePersistent :: S.Set Name }
+-- `peJoins`: the parameter modes and the captures of the join points in scope; `peBorrowed`:
+-- the borrowed roots (borrowed parameters, the binders of destructurings of values that are
+-- not variables, and those of `[let-glob]`); `pePersistent`: the binders of `[let-glob]` in
+-- the definition
+data PEnv = PEnv{ peEnv :: Env, peGamma :: Gamma, peJoins :: M.Map Name ([Mode],[Path]), peBorrowed :: S.Set Name, pePersistent :: S.Set Name }
 
 type P a = M () NameSupply a
 
@@ -151,9 +155,25 @@ nestedCaptures env g expr
     capss = getConst (descendE (const (Const [])) (lamsV (\ps r e -> Const [S.toList (fvA (Lam ps r e))])) (\_ _ -> Const []) expr)
 
 
--- the environment of the body of a function or join point in that of the definition
-paramEnv :: PEnv -> [(Path,Mode,VType)] -> M.Map Name [Mode] -> PEnv
-paramEnv pe ps js = PEnv (peEnv pe) (M.fromList [(x,V t) | (x,_,t) <- ps]) js (S.fromList [r | (Path r _,Borrowed,_) <- ps]) (pePersistent pe)
+-- the environment of the body of a function or recursive join point in that of the definition
+paramEnv :: PEnv -> [(Path,Mode,VType)] -> M.Map Name ([Mode],[Path]) -> PEnv
+paramEnv pe ps js = PEnv (peEnv pe) (M.fromList [(x,V t) | (x,_,t) <- ps]) js (borrowedRoots ps) (pePersistent pe)
+
+borrowedRoots :: [(Path,Mode,VType)] -> S.Set Name
+borrowedRoots ps = S.fromList [r | (Path r _,Borrowed,_) <- ps]
+
+-- The captures of a join point with the parameters `ps` and the body `e`: the topmost of the
+-- variables that the body uses besides its parameters (closed under `needs`), including the
+-- captures of the join points that it jumps to.
+captures :: PEnv -> [(Path,Mode,VType)] -> VExpr -> [Path]
+captures pe ps e = topmost (usesOf pe (free ++ jumped))
+  where
+    free = [x | x <- S.toList (fvE e), not (any (x `within`) [p | (p,_,_) <- ps])]
+    jumped = concat [cs | (_,cs) <- M.elems (M.restrictKeys (peJoins pe) (jumpTargets e))]
+
+-- A jump passes a capture owned where it can hold a reference, and borrowed otherwise.
+captureMode :: PEnv -> Path -> Mode
+captureMode pe x = if ownable pe x then Owned else Borrowed
 
 ownedParams :: Env -> [(Path,Mode,VType)] -> [Path]
 ownedParams env ps = [x | (x,m,t) <- ps, owning m, not (trivialTy env (V t))]
@@ -218,7 +238,11 @@ removeWithin x s = s `S.difference` S.takeWhileAntitone (`within` x) (S.dropWhil
 
 -- the topmost proper descendants of `z` in a set
 topBelow :: Path -> VarSet -> [Path]
-topBelow z s = tops (S.toAscList (S.takeWhileAntitone (`within` z) (S.dropWhileAntitone (<= z) s)))
+topBelow z s = topmost (S.takeWhileAntitone (`within` z) (S.dropWhileAntitone (<= z) s))
+
+-- the variables of a set that are not below another one
+topmost :: VarSet -> [Path]
+topmost = tops . S.toAscList
   where
     tops (x:xs) = x : tops (dropWhile (`within` x) xs)
     tops [] = []
@@ -387,19 +411,22 @@ percExpr pe live expr
                         t <- resultOfCall pe f tys
                         (,) u . k . Let r t call <$> enter pe live ending (Done (Ret (Var r)))
       Jump j ts vs
-        -> do ms <- maybe (fail ("unknown join point " ++ show j)) return (M.lookup j (peJoins pe))
-              operation pe live (zip ms vs) (Jump j ts)
+        -> do (ms,cs) <- maybe (fail ("unknown join point " ++ show j)) return (M.lookup j (peJoins pe))
+              operation pe live (zip ms vs ++ [(captureMode pe c,Var c) | c <- cs]) (Jump j ts . take (length vs))
       App f vs -> operation pe live ((Owned,Var f) : [(Owned,v) | v <- vs]) (App f . drop 1)
       Append c d -> operation pe live [(Unique,c),(Unique,d)] (\[c',d'] -> Append c' d')
       Plug c v -> operation pe live [(Unique,c),(Owned,v)] (\[c',v'] -> Plug c' v')
       CtxCopy c -> operation pe live [(Owned,c)] (\[c'] -> CtxCopy c')
       Memoize c d i v -> operation pe live [(Owned,c),(Owned,v)] (\[c',v'] -> Memoize c' d i v')
+      -- a body that holds references to its captures, which every jump passes
       Join j tvs ps e1 e2
-        -> do e1' <- closed (paramEnv pe ps (peJoins pe)) (ownedParams (peEnv pe) ps) e1
-              fmap (Join j tvs ps e1') <$> percE pe{ peJoins = M.insert j [m | (_,m,_) <- ps] (peJoins pe) } live e2
+        -> do let cs = captures pe ps e1
+                  pe1 = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
+              e1' <- closed pe1 (ownedParams (peEnv pe) ps ++ filter (ownable pe) cs) e1
+              fmap (Join j tvs ps e1') <$> percE pe{ peJoins = M.insert j ([m | (_,m,_) <- ps],cs) (peJoins pe) } live e2
       -- closed bodies, in which only the group is in scope
       JoinRec t ds e
-        -> do let group = M.fromList [(j,[m | (_,m,_) <- ps]) | JoinDef j _ ps _ <- ds]
+        -> do let group = M.fromList [(j,([m | (_,m,_) <- ps],[])) | JoinDef j _ ps _ <- ds]
               ds' <- mapM (\d -> (\b -> d{ joinBody = b }) <$> closed (paramEnv pe (joinParams d) group) (ownedParams (peEnv pe) (joinParams d)) (joinBody d)) ds
               fmap (JoinRec t ds') <$> percE pe{ peJoins = M.union group (peJoins pe) } live e
       Gen tvs e -> fmap (Gen tvs) <$> percE pe live e

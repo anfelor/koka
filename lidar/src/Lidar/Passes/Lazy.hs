@@ -29,7 +29,9 @@
     may differ from Koka's), and otherwise becomes an indirection to a new thunk `C'(v̄)`,
     which `lazy-whnf` goes on to evaluate;
   - a jump passes the cell on, and the parameter of the join point becomes a cell of the
-    smallest size passed (Koka inlines `lazy-C` into `lazy-eval-locked` as a join point);
+    smallest size passed (Koka inlines `lazy-C` into `lazy-eval-locked` as a join point); a
+    join point that captures a cell, or the lazy value of `lazy-eval-locked`, takes it as a
+    parameter instead;
   - a branch without the cell is the thunks of a match on a forced value, which are
     `unreachable` (`[unreachable]` consumes the cell).
   Any other use of a cell is an error (and `CheckLinear` rejects any other `memoize`). The functions are
@@ -46,7 +48,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( prodVal, padFields )
-import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE )
+import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
 import Lidar.Traversal( child, descendE, fvE, fvV, lamsV )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), Lazies(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
@@ -136,6 +138,15 @@ cellE cs expr
               in Let x t <$> cellE cs1 e1 <*> cellE cs2 e2
          IfYielding v (k3,e3) (k2,e2)
            -> IfYielding v <$> ((,) k3 <$> cellE M.empty e3) <*> ((,) k2 <$> cellE M.empty e2)
+         -- a cell or locked value that the join point captures becomes a parameter, which its
+         -- jumps pass on
+         Join j tvs ps e1 e2
+           | captured@(_:_) <- filter ((`S.member` fvE e1) . fst) ([(c,a) | (c,(_,a)) <- M.toList cs] ++ maybe [] pure locked)
+           -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
+                 let rename y = lookup y [(c,Var c') | (c,c',_) <- params]
+                     ps' = ps ++ [(c',Owned,VPtr a) | (_,c',a) <- params]
+                     e2' = substJump j (\ts vs -> Jump j ts (vs ++ [Var c | (c,_,_) <- params])) e2
+                 cellE cs (Join j tvs ps' (substE rename e1) e2')
          -- the jumps come first, and give the parameters that are cells
          Join j tvs ps e1 e2
            -> do e2' <- cellE cs e2

@@ -10,10 +10,12 @@
 {- Compilation of pattern matching to one-level single-scrutinee matches.
 
   Rows without a refutable pattern in the column that is matched are copied into
-  every branch, so the body of each guard becomes a join point: a closed local
-  function (its free variables are passed as arguments, its parameters are fresh)
-  that is only called in tail position. It is polymorphic in the existentials of
-  the patterns of its row, which are only unpacked before the jumps. Elaboration
+  every branch, so the body of each guard becomes a join point: a local function
+  that is only called in tail position. It is defined before the match, so the
+  variables of the patterns of its row that it uses are passed as arguments (its
+  parameters are fresh), and it captures the other free variables. It is
+  polymorphic in the existentials of the patterns of its row, which are only
+  unpacked before the jumps. Elaboration
   turns these into `Join` and `Jump`; `Simplify` inlines those with a single jump.
 
   The rows after a guard that can fail are matched again wherever the guard ends
@@ -30,13 +32,13 @@ import Data.List( nubBy, findIndex, partition )
 import qualified Data.Set as S
 import Common.Name
 import Common.NamePrim( nameYielding, nameUnreachableFun )
-import Backend.Typed.Elab.Common( nameUnreachable, isJoinName, isPrim )
+import Backend.Typed.Elab.Common( nameUnreachable, isPrim )
 import Common.Unique
 import Kind.Newtypes( Newtypes, newtypesLookupAny )
 import Type.Type
 import Type.TypeVar( ftv, tvsMember, subNew, (|->) )
 import Core.Core
-import Core.CoreVar( freeLocals, (|~>) )
+import Core.CoreVar( HasExpVar(bv), freeLocals, (|~>) )
 import Core.Pretty()
 
 type Bind = (TName,TName)
@@ -110,7 +112,7 @@ matchRows env xs rows
        case findIndex (canFail . snd) (init rows) of
          Nothing -> return tree
          Just k  -> do let (pre,post) = splitAt (k+1) rows
-                       (jdef,jump) <- closeJoin [] =<< matchRows env xs post
+                       (jdef,jump) <- closeJoin [] S.empty =<< matchRows env xs post
                        shared <- withJoins pre . makeLet [jdef] <$> compile env{ envFailure = jump } xs (map snd pre)
                        return (if tests shared < tests tree then shared else tree)
   where
@@ -133,13 +135,13 @@ unreachable tp = Var (TName nameUnreachable tp) InfoNone
 
 joinBranch :: Branch -> Unique ([DefGroup],Row)
 joinBranch (Branch pats guards)
-  = do (joins,guards') <- unzip <$> mapM (joinGuard (concatMap patExistentials pats)) guards
+  = do (joins,guards') <- unzip <$> mapM (joinGuard (concatMap patExistentials pats) (bv pats)) guards
        return (concat joins, ([],pats,guards'))
 
-joinGuard :: [TypeVar] -> Guard -> Unique ([DefGroup],Guard)
-joinGuard exists (Guard test body)
+joinGuard :: [TypeVar] -> TNames -> Guard -> Unique ([DefGroup],Guard)
+joinGuard exists bound (Guard test body)
   | isAtom body = return ([],Guard test body)
-  | otherwise   = do (jdef,jump) <- closeJoin exists body
+  | otherwise   = do (jdef,jump) <- closeJoin exists bound body
                      return ([jdef],Guard test jump)
   where
     isAtom e = case e of
@@ -149,13 +151,13 @@ joinGuard exists (Guard test body)
                  TypeApp e' _ -> isAtom e'
                  _           -> False
 
--- abstracts over the existentials `exists` that are free in the body; the marker `unreachable`
--- is not a variable: passing it as an argument would evaluate it before the jump
-closeJoin :: [TypeVar] -> Expr -> Unique (DefGroup,Expr)
-closeJoin exists body
+-- abstracts over the existentials `exists` that are free in the body, and over the variables
+-- `bound` by the patterns that it uses
+closeJoin :: [TypeVar] -> TNames -> Expr -> Unique (DefGroup,Expr)
+closeJoin exists bound body
   = do j  <- uniqueName "join"
        let tvs = filter (`tvsMember` ftv body) exists
-           xs  = filter (\x -> not (isJoinName (getName x)) && getName x /= nameUnreachable) (tnamesList (freeLocals body))
+           xs  = filter (`tnamesMember` bound) (tnamesList (freeLocals body))
        ps <- mapM (freshVar . typeOf) xs
        let lam = addTypeLambdas tvs (Lam ps typeTotal ([(x,Var p InfoNone) | (x,p) <- zip xs ps] |~> body))
        return (DefNonRec (makeDef j lam), App (makeTypeApp (Var (TName j (typeOf lam)) InfoNone) (map TVar tvs)) [Var x InfoNone | x <- xs])
