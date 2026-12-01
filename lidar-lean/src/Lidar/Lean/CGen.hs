@@ -515,16 +515,8 @@ genE cx dest expr
            return (map text (releaseSpills pl (localName z))
                    ++ text ("lean_object* " ++ localName (child z SCredit) ++ " = " ++ localName z ++ ";") : s)
       -- the credit needs no copy of the contents, as a box written into it writes all fields
-      CopyRu z r e ->
-        do g <- liftQ (copyRuGamma (cxGamma cx) z r)
-           A a <- tyOfName cx z
-           pl <- liftQ (boxContents a) >>= leavesOf >>= liftQ . payload
-           s <- genE cx{ cxGamma = g } dest e
-           return (text ("lean_object* " ++ localName r ++ " = " ++ allocCtor (boxTag z) pl ++ ";") : s)
-      -- a block of `n` bytes, whose tag and number of objects a box written into it sets
-      AllocRu n r e ->
-        do s <- genE cx{ cxGamma = allocRuGamma (cxGamma cx) n r } dest e
-           return (text ("lean_object* " ++ localName r ++ " = lean_alloc_ctor_memory(" ++ show n ++ "); lean_set_st_header(" ++ localName r ++ ", 0, 0);") : s)
+      CopyRu z r e -> freshCtor copyRuGamma z r e
+      AllocRu z r e -> freshCtor allocRuGamma z r e
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Total k e -> genE (bindVar cx k (V VToken)) dest e
@@ -641,6 +633,13 @@ genE cx dest expr
       Plug{} -> fail "a constructor context"
       CtxCopy{} -> fail "a constructor context"
   where
+    -- a fresh block with the header of `z`, the credit `r` of `gamma`
+    freshCtor gamma z r e
+      = do g <- liftQ (gamma (cxGamma cx) z r)
+           A a <- tyOfName cx z
+           pl <- liftQ (boxContents a) >>= leavesOf >>= liftQ . payload
+           s <- genE cx{ cxGamma = g } dest e
+           return (text ("lean_object* " ++ localName r ++ " = " ++ allocCtor (boxTag z) pl ++ ";") : s)
     ref obj = if obj then "_ref" else ""
     dropObject (n,obj) = text ("lean_dec" ++ ref obj ++ "(" ++ n ++ ");")
     dropCredit (l,n) = case l of
