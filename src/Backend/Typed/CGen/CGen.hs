@@ -1282,10 +1282,14 @@ genExtern cx dest f tys vs ext
                     return (toKoka ct (externCType f kp p) e, externCType f kp p)
        let fmt   = extFormat ext
            named = [(n,a) | (n,a) <- zip (map (show . fst) (extParams ext)) args, n `elem` cIdents fmt]
-           call | isComment fmt = empty
-                | null named    = substFormat fmt (map fst args)
-                | otherwise     = stmtExpr [text kt <+> text n <+> "=" <+> a <.> ";" | (n,(a,kt)) <- named]  -- parameters used by name
-                                           (substFormat fmt (map fst args))
+           bindings = [text kt <+> text n <+> "=" <+> a <.> ";" | (n,(a,kt)) <- named]
+           body = substFormat fmt (map fst args)
+           -- A multiline template ends with the result expression. Keep its raw
+           -- newlines intact inside the block for C backslash continuations.
+           call | '\n' `elem` fmt = stmtExpr bindings body
+                | isComment fmt   = empty
+                | null bindings   = body
+                | otherwise       = stmtExpr bindings body
        case r of
          VUnit | isEmptyDoc call -> return (assignTo dest CUnit "kk_Unit")
          VUnit -> return (("(void)(" <.> call <.> ");") : assignTo dest CUnit "kk_Unit")
