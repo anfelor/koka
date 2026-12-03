@@ -428,12 +428,14 @@ bindExpr x t0 expr
                  return (Let x t e, t)
 
 -- Whether an expression may be the dummy of a yield, as one of its tails calls a function
--- whose result may be (`V?`), overapproximated as the type of the function is generic.
+-- whose result may be (`V?`), overapproximated as the type of the function is generic. A local
+-- function bound at `F?` (as its definition may be the dummy) is called at `F` when it is not.
+-- An identity cast of a value is a value (`elabVal`).
 mayBeDummy :: C.Expr -> E Bool
 mayBeDummy expr
   = case expr of
       C.App f args
-        | Just g <- identityCast expr, not (isValue g) -> mayBeDummy g
+        | Just g <- identityCast expr -> if isValue g then return False else mayBeDummy g
         | Just g <- identityCast f -> mayBeDummy (C.App g args)
         | isConApp f -> return False
         | (Just (TName j _,_),_) <- splitTypeApp f, isJoinName j -> return False
@@ -453,7 +455,7 @@ mayBeDummy expr
       C.TypeLam _ e -> mayBeDummy e
       _ -> return False
   where
-    resultYields t = case t of
+    resultYields t = case unNull t of
                        VPtr a -> resultA a
                        _ -> False
     resultA a = case a of
@@ -469,10 +471,11 @@ mayBeDummy expr
 -- a call of a global (`ownResult`). The tests of the yield flag
 -- take a token too (`funTypeOf`), as does a function whose elaborated type takes one although
 -- its Koka type is total here: a global value (a handler at `∀e. … -> e r`, used at a total
--- effect) or a local bound at such a type.
+-- effect) or a local bound at such a type (or at `F?`). An identity cast of a value calls nothing.
 usesToken :: Env -> C.Expr -> Bool
 usesToken en expr
   = case expr of
+      C.App _ _ | Just g <- identityCast expr, isValue g -> False
       C.App f args -> any calls (typeOf f : generic f ++ maybe [] (\g -> typeOf g : generic g) (identityCast f) ++ genericResult f) || any (`isPrim` f) [nameYielding, nameYieldingNonFinal]
                       || any elaborated (f : maybe [] (: []) (identityCast f)) || any (usesToken en) (f : args)
       C.TypeApp e _ -> usesToken en e
@@ -507,7 +510,7 @@ usesToken en expr
                                         Just (SigVal _ t) -> takes t
                                         _ -> False
                      _ -> False
-    takes t = case t of
+    takes t = case unNull t of
                 VPtr a -> takesA a
                 _ -> False
     takesA a = case a of
