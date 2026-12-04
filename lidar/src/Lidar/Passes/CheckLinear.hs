@@ -65,6 +65,9 @@
   The check is bottom-up: a term gives the references it consumes (negative for those it
   creates with `dup`), the references that must exist before it (a consumed or inspected
   variable needs one), and the variables it borrows and consumes as unique (`Use`).
+  The variables below an alternative of a destructuring exist only in it, and those below
+  different alternatives of a variable are the same parts of it, so the references that an
+  alternative needs below it count, outside it, as references to the scrutinee (`liftPeak`).
   Sequencing (`andThen`) adds them up and rejects a unique use after a borrowed one. Branches
   must consume the same references. A root must be consumed once in its scope (a borrowed one
   not at all), it must never be needed when no reference is left, and only a unique one may
@@ -290,6 +293,39 @@ rollUp tr m
   = case [(p,qs,n) | (p,n) <- M.toList m, let qs = siblingsOf tr p, not (null qs), all ((== Just n) . (`M.lookup` m)) qs] of
       ((p@(Path x ss),qs,n):_) -> rollUp tr (insertCount tr (key tr (Path x (init ss))) n (foldr M.delete m (p:qs)))
       [] -> m
+
+-- The steps to an alternative of a variable: the variables below one exist only in it.
+alternative :: Step -> Bool
+alternative s
+  = case s of
+      SInjV{} -> True
+      SInjA{} -> True
+      SRest -> True
+      SLo -> True
+      SHi -> True
+      SWhnf -> True
+      SDelay -> True
+      SOpen{} -> True
+      SSome -> True
+      SField{} -> False
+      SPack -> False
+      SDeref -> False
+      SCast -> False
+      SRoll -> False
+      SContents -> False
+      SCredit -> False
+
+-- The references needed at and below the alternative `a` of a variable, as references needed at
+-- its key, the scrutinee's. No term outside the alternative names the variables below it, so
+-- there each has as many references as the scrutinee, but `split` would take them for parts
+-- other than those below another alternative of the scrutinee, which are the same.
+liftPeak :: Children -> Path -> Counts -> Counts
+liftPeak tr a m
+  = case M.elems inA of
+      [] -> m
+      ns -> upper tr (M.difference m inA) (M.singleton (key tr a) (maximum ns))
+  where
+    inA = M.takeWhileAntitone (`within` a) (M.dropWhileAntitone (< a) m)
 
 plus :: Children -> Counts -> Counts -> Counts
 plus tr a b = pointwise tr (/= 0) (\x _ y _ -> x + y) (s,M.empty) (l,M.empty)
@@ -732,6 +768,7 @@ destruct env g js q nulls v alts
                                check = checkE env (bindAll bs g) js q e
                            u <- if whole then local (\ctx -> ctx{ trivialScruts = zc : trivialScruts ctx }) check else check
                            tr' <- get
-                           return (whole, u{ uNet = rollUp tr' (uNet u) })
+                           let views = S.fromList [child z s | (b,_) <- bs, s:_ <- [stepsFrom z b], alternative s]
+                           return (whole, u{ uNet = rollUp tr' (uNet u), uPeak = foldr (liftPeak tr') (uPeak u) views })
       -- the binders borrow the variables of the scrutinee for the whole alternative
       _ -> uses [borrowedV env g v, branches =<< sequence [roots env Borrowed bs (checkE env (bindAll bs g) js q e) | (bs,e) <- alts], borrowedV env g v]
