@@ -537,17 +537,15 @@ usesToken en expr
                  AFun ps _ -> snd (tokenParam ps)
                  _ -> False
 
--- A type abstraction over an expression that is not a value. Its result may be the dummy of a
--- yield (`tlam-yield1`), which has no type `(∀ā. A)*?`: its `?` is removed without a test
--- (`[cast-ev]`).
+-- A type abstraction over an expression that is not a value. Koka generalizes only a total
+-- expression, so its body does not yield.
 elabGen :: [TVar] -> C.Expr -> Type -> E VExpr
 elabGen tvs e tp
   = do target <- vt tp
        case target of
          VPtr (AForall tvs' a)
            -> do let a' = inst tvs (map AVar tvs') a
-                 body <- withTVars tvs' (tokenIn Nothing (elabExprAt (VOrNull (VPtr a')) e))
-                 return (Gen tvs' (CastEv (VOrNull (VPtr a')) (VPtr a') body))
+                 Gen tvs' <$> withTVars tvs' (tokenIn Nothing (elabExprAt (VPtr a') e))
          _ -> failE ("type abstraction at the monomorphic type " ++ ppr target)
 
 isConApp :: C.Expr -> Bool

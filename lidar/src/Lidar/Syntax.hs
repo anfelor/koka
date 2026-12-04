@@ -715,8 +715,7 @@ data VExpr
   -- Removes the `?` of a pointer without a test: a no-op at run time, and a known hole in the
   -- typing. Elaboration emits it only where Koka passes the dummy of a yield on as a value
   -- (whose pointer is the shared `box-any`): in `std/core/hnd`'s `protect-prompt`, for the result
-  -- of `yield-to-final` where Koka types it as total, and for the result of a type abstraction
-  -- over an expression that may yield (`tlam-yield1`). There the dummy is only passed on,
+  -- of `yield-to-final` where Koka types it as total. There the dummy is only passed on,
   -- duplicated or dropped. Everywhere else a `?` is removed by `[is-null]`. It is an expression,
   -- like `[gen]`; the annotation U is the type of e, which does not follow from e (as the type
   -- of a `let` binder). The result is owned.
@@ -874,11 +873,10 @@ data VExpr
   --  ──────────────────────────────── [gen]
   --   Γ | J ⊢ gen ā. e : (∀ā. A)*
   --
-  -- The introduction form of `[tyapp]`. It is an expression, as Koka has no value restriction;
-  -- this is sound because the result is a pointer. Its body sees no token of Γ: it may be a
-  -- `[total]` region, which elaboration trusts as it trusts the cast of its result (a
-  -- computation that may yield under a type abstraction, `Elab.FromCore.elabGen`). The paper's `[gen]` on a value `v : A` is
-  -- `gen ā. ret (ptr v)`.
+  -- The introduction form of `[tyapp]`. It is an expression, as Koka generalizes any total
+  -- expression, not only values; this is sound because the result is a pointer. Its body sees
+  -- no token of Γ: it may be a `[total]` region, which elaboration trusts. The paper's `[gen]`
+  -- on a value `v : A` is `gen ā. ret (ptr v)`.
   | Gen [TVar] VExpr
 
   --   Γ | ∅ ⊢ e : W
