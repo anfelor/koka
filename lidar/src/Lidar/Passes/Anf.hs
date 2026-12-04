@@ -84,8 +84,7 @@ toJumps j t expr
 
 -- One layer of the tail positions of an expression, or `Nothing` if it is a tail itself. A
 -- jump has none, and a lambda, `gen` and a recursive join point are tails. So is a test for a
--- yield: the continuation cannot know its outcome, and `Yields` removes the test of a call
--- whose result is only reboxed in the bound expression of a let.
+-- yield: the continuation cannot know its outcome.
 descendTails :: Applicative f => (VExpr -> f VExpr) -> VExpr -> Maybe (f VExpr)
 descendTails go expr
   = case expr of

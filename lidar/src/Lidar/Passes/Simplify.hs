@@ -16,8 +16,11 @@
 
   Before that, join points with at most one jump, or whose body only returns a value without
   lambdas, are inlined: each jump becomes a binding of the parameters to the arguments
-  (aliases that copy propagation then removes), and instantiates the type parameters. First, a jump whose arguments select an alternative of
-  a destructuring at the start of the join body (under dereferences and unrolls) is replaced
+  (aliases that copy propagation then removes), and instantiates the type parameters. First,
+  a parameter `x : V?` whose jumps all pass `some w`, and whose null test starts the join body,
+  becomes `x : V`: the jumps pass `w`, and the test is its value branch (likewise for
+  `V? ⊗ KCtx`, `(some w, k)` and the null test of `x.0`). Then a jump whose arguments select an alternative of
+  a destructuring at the start of the join body (under dereferences, unrolls and projections) is replaced
   by a copy of that alternative, if it does not use its binder, with the same bindings. With
   the commuting conversions of `Anf`, this is case-of-case: in
   `join j(x) = case x of {...} in ... jump j(inj₁ ()) ...` the jump becomes the first
@@ -43,6 +46,11 @@
   fields. The bindings of values, pointers, rolls and globals that are then unused are removed.
   A let that only returns its binder is its bound expression, `let x = e in ret x` ~> `e`, so
   that a call there is in tail position (for `TailRec`): Lean's IR binds every call.
+
+  Last, a binding whose results are all `some` loses its null test, as a join parameter does:
+
+    let x : V? = K[ret (some v)] in is-null x of { null -> e₃; x.some -> e₂ }
+      ~>   let x : V = K[ret v] in e₂[x.some := x]
 -}
 module Lidar.Passes.Simplify( simplifyProgram ) where
 
@@ -50,9 +58,11 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad.State( State, evalState, state )
 import Data.Functor.Const( Const(..) )
+import Data.Maybe( fromMaybe, isJust )
+import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, usedIn, within )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, perBody, project, renamePath, substJump, substJumpM, substName, substStep, substTypesE, valueAt )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, renamePath, someVal, substJump, substJumpM, substName, substStep, substTypesE, valueAt, withoutNull )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
@@ -63,7 +73,7 @@ simplifyProgram prog = perBody (simplifyDef (envOf prog)) prog
 simplifyDef :: Env -> Def -> Either String VExpr
 simplifyDef env def
   = do copied <- evalM (restsE env (defGamma def) (copyE (defScope def) (const Nothing) inlined)) () ()
-       return (fst (knownE M.empty (freshE copied)))
+       return (nonNullE (fst (knownE M.empty (freshE copied))))
   where
     inlined = evalState (inlineE (defBody def)) (freshFor def)
 
@@ -72,8 +82,8 @@ simplifyDef env def
 inlineE :: VExpr -> State NameSupply VExpr
 inlineE expr
   = case expr of
-      Join j tvs ps e1 e2
-        -> do e1' <- inlineE e1
+      Join j tvs ps0 e1 e2
+        -> do (ps,e1',e2n) <- narrowJoin j ps0 <$> inlineE e1 <*> inlineE e2
               let bindArgs body ts vs = let sub = M.fromList (zip tvs ts)
                                         in foldr (\((x,_,t),v) e -> Let x (subst sub t) (Ret v) e) (substTypesE sub body) (zip ps vs)
                   known :: [AType] -> [VVal] -> State NameSupply VExpr
@@ -82,12 +92,25 @@ inlineE expr
                                    Just alt -> clone (bindArgs alt ts vs)
                                    Nothing | returns e1' -> clone (bindArgs e1' ts vs)
                                            | otherwise -> return (Jump j ts vs)
-              e2' <- substJumpM j known =<< inlineE e2
+              e2' <- substJumpM j known e2n
               return (case length (jumpArgs j e2') of
                         0 -> e2'
                         1 -> substJump j (bindArgs e1') e2'
                         _ -> Join j tvs ps e1' e2')
       _ -> descendAll (const inlineE) expr
+
+-- A parameter `x : V?` (or `x : V? ⊗ KCtx`) of the join point `j`, whose body starts with
+-- the null test of `x` (or of `x.0`) and whose jumps all pass `some w` (or `(some w, k)`),
+-- becomes `x : V`: the jumps pass `w`, and the value branch replaces the test.
+narrowJoin :: Name -> [(Path,Mode,VType)] -> VExpr -> VExpr -> ([(Path,Mode,VType)],VExpr,VExpr)
+narrowJoin j ps body rest
+  = case [(i,(x,m,t'),body') | (i,(x,m,t)) <- zip [0..] ps, Just (t',body') <- [withoutNull x t body]] of
+      [(i,p,body')] | all (isJust . someVal . (!! i)) (jumpArgs j rest)
+        -> (setAt i p ps, body', substJump j (\ts vs -> Jump j ts (setAt i (unSome (vs !! i)) vs)) rest)
+      _ -> (ps,body,rest)
+  where
+    unSome v = fromMaybe v (someVal v)
+    setAt i y ys = take i ys ++ [y] ++ drop (i + 1) ys
 
 -- whether a join body only returns a value, which costs no more than a jump when inlined
 returns :: VExpr -> Bool
@@ -96,16 +119,22 @@ returns expr
       Ret v -> null (getConst (lamsV (\_ _ _ -> Const [()]) v))
       _ -> False
 
--- The alternative of a destructuring (under dereferences and unrolls) that the known values
--- select, if it does not use its binder.
+-- The alternative of a destructuring (under dereferences, unrolls and projections) that the
+-- known values select, if it does not use its binder.
 selected :: M.Map Path VVal -> VExpr -> Maybe VExpr
 selected known expr
   = case expr of
       Deref v x e -> ifUsed x (Deref v x) <$> selected (shadow [x] known) e
       Unroll v x e -> ifUsed x (Unroll v x) <$> selected (shadow [x] known) e
+      Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field v i x (shadow [x] known)) e
       _ -> case decided known expr of
              Just (x,e) | not (used x e) -> Just e
              _ -> Nothing
+  where
+    -- with the known value of `x`, the field `i` of `v`
+    field v i x vals = case (case v of { Var z -> valueAt vals z; _ -> Just v }) of
+                         Just (Tuple ws) | i < length ws -> M.insert x (ws !! i) vals
+                         _ -> vals
 
 copyE :: SubstExpr
 copyE scope sub expr
@@ -191,6 +220,10 @@ appendFresh x k expr
                      _ -> append d e
     append d (Append c (Var z)) | z == d, S.notMember d (fvV c) = Just (Append c k)
     append _ _ = Nothing
+
+-- bindings whose results are all `some`, without their null test (`nonNull`)
+nonNullE :: VExpr -> VExpr
+nonNullE = nonNull . mapAll (const nonNullE)
 
 -- cases of known values
 

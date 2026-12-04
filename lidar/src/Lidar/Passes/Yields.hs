@@ -33,21 +33,8 @@
 
     where `c` only uses `q` and its token `j₂`, and cannot yield (as in the first rule).
 
-  - A bound expression whose results are all `some` needs no null test:
-
-      let x : V? = K[ret (some v)] in is-null x of { null -> e₃; x.some -> e₂ }
-        ~>   let x : V = K[ret v] in e₂[x.some := x]
-
-    and likewise for `x : V? ⊗ KCtx`, results `(some v, k)`, and the null test of `x.0`.
-
-  - A value that is unboxed only to be boxed again is the boxed value itself. Where the boxed
-    value is the untested result of a call (that elaboration only tested because of the
-    unboxing, as in the inlined `local-var`, whose `prompt-local-var` tests the flag itself),
-    the test goes away, and the result is passed on with a cast, as by Koka's C backend:
-
-      let x : V = T(e; k₃.drop k₃; cast-ev[V?, V] ret null;
-                       k₂.drop k₂; is-null r₀ of { null -> unreachable; r₀.some -> unbox r₀.some }) in B[box x]
-        ~>   let x : U = cast-ev[U? ⊗ KCtx, U] e in B[x]
+  After either rule, a binding whose results are now all `some` loses its null test
+  (`Common.nonNull`), as in `Simplify`.
 -}
 module Lidar.Passes.Yields( yieldsProgram ) where
 
@@ -55,9 +42,9 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( isJust )
 import Lidar.Syntax
 import Lidar.Build( isYielded )
-import Lidar.Traversal( descendE, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fvE, lamsV, mapA, mapV, subexprs, within )
-import Lidar.Types( Types(..), alphaEq, inst, withToken, yields )
-import Lidar.Passes.Common( renamePath )
+import Lidar.Traversal( descendE, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fvE, lamsV, subexprs, within )
+import Lidar.Types( Types(..), inst, withToken, yields )
+import Lidar.Passes.Common( nonNull, renamePath, unwrap )
 
 yieldsProgram :: Program -> Program
 yieldsProgram prog = prog{ progDefs = [d{ defBody = yE (result d) (defBody d) } | d <- progDefs prog] }
@@ -89,10 +76,9 @@ withFields t b = Let (tRes t) (tType t) (tExpr t) (Proj (Var (tRes t)) 0 (tVal t
 yE :: VType -> VExpr -> VExpr
 yE w expr
   = case expr of
-      Let r u e (Let x _ c body) | Just boxedAs <- reboxed r u x c body -> yE w (Let r u e (boxedAs r))
       _ | Just t <- testOf expr
         -> test w t{ tExpr = yE (tType t) (tExpr t), tYielding = fmap (yE w) (tYielding t), tCont = fmap (yE w) (tCont t) }
-      Let x t e1 e2 -> nonNull (Let x t (yE t e1) (yE w e2))
+      Let x t e1 e2 -> Let x t (yE t e1) (yE w e2)
       CastEv u t e -> CastEv u t (yE u e)
       Total k e -> Total k (yE (withToken w) e)
       Gen tvs e -> case w of
@@ -128,34 +114,6 @@ cannotYield expr = not (mayYield expr) && isJust (unwrap valid Just expr)
                 Tuple [Null _, _] -> Nothing   -- with the token
                 _ -> Just v
 
--- `let x : V? = e₁ in is-null x of { null -> e₃; x.some -> e₂ }`, where the results of e₁ are
--- all `some`, as `let x : V = e₁' in e₂[x.some := x]`, and likewise for `x : V? ⊗ KCtx` and
--- the null test of `x.0`
-nonNull :: VExpr -> VExpr
-nonNull expr
-  = case expr of
-      Let x t e1 body
-        | Just (t',fields,x0,(y,e2)) <- nullTest x t body
-        , all (\z -> z `within` y || not (z `within` x0 || x0 `within` z)) (fvE e2)
-        , Just e1' <- unwrap someVal nonNullType e1
-        -> Let x t' e1' (fields (renamePath y x0 e2))
-      _ -> expr
-  where
-    someVal v = case v of
-                  Some w -> Just w
-                  Tuple [Some w, k] -> Just (Tuple [w,k])
-                  _ -> Nothing
-    nonNullType s = case s of
-                      VOrNull u -> Just u
-                      VProd [(f,VOrNull u),tok] -> Just (VProd [(f,u),tok])
-                      _ -> Nothing
-    nullTest x t body
-      = case (t,body) of
-          (VOrNull u, IsNull (Var x') _ alt) | x' == x -> Just (u,id,x,alt)
-          (VProd [(f,VOrNull u),tok], Proj (Var x1) 0 x0 (Proj (Var x2) 1 k (IsNull (Var x0') _ alt)))
-            | x1 == x, x2 == x, x0' == x0 -> Just (VProd [(f,u),tok], Proj (Var x) 0 x0 . Proj (Var x) 1 k, x0, alt)
-          _ -> Nothing
-
 -- Whether an expression calls something that may yield: a test, or a cast that removes the `?`
 -- of a result without a test (such as of a call that Koka tests only after an enclosing type
 -- abstraction). The flag may then be set although the results are not the dummy. Lambdas do
@@ -166,26 +124,6 @@ mayYield expr
       IfYielding{} -> True
       CastEv u _ _ | yields u -> True
       _ -> any mayYield (subexprs expr)
-
--- The results of an expression unwrapped by `val`, and the types of its `unreachable`s by `ty`.
--- Jumps go to join points within the expression (a bound expression has no joins in scope),
--- whose bodies are unwrapped as well.
-unwrap :: (VVal -> Maybe VVal) -> (VType -> Maybe VType) -> VExpr -> Maybe VExpr
-unwrap val ty expr
-  = case expr of
-      Ret v -> Ret <$> val v
-      Unreachable msg t -> Unreachable msg <$> ty t
-      Jump{} -> Just expr
-      Let x t e1 e2 -> Let x t e1 <$> go e2
-      LetGlob x g ts e -> LetGlob x g ts <$> go e
-      Join j tvs ps e1 e2 -> Join j tvs ps <$> go e1 <*> go e2
-      CaseLit v alts def -> CaseLit v <$> traverse (traverse go) alts <*> go def
-      IfYielding v (k3,e3) (k2,e2) -> (\e3' e2' -> IfYielding v (k3,e3') (k2,e2')) <$> go e3 <*> go e2
-      _ | Just ds <- destructAOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
-        | Just ds <- destructVOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
-        | otherwise -> Nothing
-  where
-    go = unwrap val ty
 
 -- The test of a result inside the bound expression of the test `t`, whose yielding branch
 -- passes on the dummy and whose continuation `c` only uses the result and its token: the
@@ -217,21 +155,3 @@ coerced t
                      Ret (Tuple [_,k]) -> [k]
                      CastEv _ _ (Ret (Tuple [_,k])) -> [k]
                      _ -> [UnitV]
-
--- Where `c` unboxes `r : U` to `x`, and `body` uses `x` only boxed: `body` with a variable
--- `z : U` for `box x`.
-reboxed :: Path -> VType -> Path -> VExpr -> VExpr -> Maybe (Path -> VExpr)
-reboxed r u x c body
-  | Deref (Var r') d (Unbox d' y (Ret (Var y'))) <- c, r' == r, d' == d, y' == y
-  , not (any (`within` x) (fvE (boxedAs r))) = Just boxedAs
-  | otherwise = Nothing
-  where
-    boxedAs z = replaceE body
-      where
-        replaceE = runIdentity . descendE Identity (Identity . replaceV) (\_ b -> Identity (replaceE b))
-        replaceV v = case v of
-                       Ptr a (Box (Var x')) | x' == x, alphaEq (VPtr a) u -> Var z
-                       _ -> mapV replaceA replaceV v
-        replaceA a = case a of
-                       Lam ps t b -> Lam ps t (replaceE b)
-                       _ -> mapA id replaceA replaceV a

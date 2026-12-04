@@ -246,6 +246,72 @@ valueAt vals (Path x ss)
       (w:_) -> Just w
       [] -> Nothing
 
+-- values that are not null
+
+-- `let x : V? = e₁ in is-null x of { null -> e₃; x.some -> e₂ }`, where the results of e₁ are
+-- all `some`, as `let x : V = e₁' in e₂[x.some := x]`, and likewise for `x : V? ⊗ KCtx` and
+-- the null test of `x.0`
+nonNull :: VExpr -> VExpr
+nonNull expr
+  = case expr of
+      Let x t e1 body
+        | Just (t',body') <- withoutNull x t body
+        , Just e1' <- unwrap someVal nonNullType e1
+        -> Let x t' e1' body'
+      _ -> expr
+
+-- For a body that starts with the null test of `x : V?` (or of `x.0`, under the projections of
+-- `x : V? ⊗ KCtx`): the type of `x` without the `?`, and the body with the value branch in
+-- place of the test, where `x` (or `x.0`) is the value. The value branch must not use the
+-- tested variable other than through its binder.
+withoutNull :: Path -> VType -> VExpr -> Maybe (VType,VExpr)
+withoutNull x t body
+  = do t' <- nonNullType t
+       (fields,x0,(y,e)) <- case body of
+                              IsNull (Var x') _ alt | x' == x, VOrNull{} <- t -> Just (id,x,alt)
+                              Proj (Var x1) 0 x0 (Proj (Var x2) 1 k (IsNull (Var x0') _ alt))
+                                | x1 == x, x2 == x, x0' == x0, VProd{} <- t -> Just (Proj (Var x) 0 x0 . Proj (Var x) 1 k, x0, alt)
+                              _ -> Nothing
+       if all (\z -> z `within` y || not (z `within` x0 || x0 `within` z)) (fvE e)
+         then Just (t', fields (renamePath y x0 e))
+         else Nothing
+
+-- `V` for `V?`, and `V ⊗ KCtx` for `V? ⊗ KCtx`
+nonNullType :: VType -> Maybe VType
+nonNullType t
+  = case t of
+      VOrNull u -> Just u
+      VProd [(f,VOrNull u),tok] -> Just (VProd [(f,u),tok])
+      _ -> Nothing
+
+-- `v` for `some v`, and `(v, k)` for `(some v, k)`
+someVal :: VVal -> Maybe VVal
+someVal v
+  = case v of
+      Some w -> Just w
+      Tuple [Some w, k] -> Just (Tuple [w,k])
+      _ -> Nothing
+
+-- The results of an expression unwrapped by `val`, and the types of its `unreachable`s by `ty`.
+-- Jumps go to join points within the expression (a bound expression has no joins in scope),
+-- whose bodies are unwrapped as well.
+unwrap :: (VVal -> Maybe VVal) -> (VType -> Maybe VType) -> VExpr -> Maybe VExpr
+unwrap val ty expr
+  = case expr of
+      Ret v -> Ret <$> val v
+      Unreachable msg t -> Unreachable msg <$> ty t
+      Jump{} -> Just expr
+      Let x t e1 e2 -> Let x t e1 <$> go e2
+      LetGlob x g ts e -> LetGlob x g ts <$> go e
+      Join j tvs ps e1 e2 -> Join j tvs ps <$> go e1 <*> go e2
+      CaseLit v alts def -> CaseLit v <$> traverse (traverse go) alts <*> go def
+      IfYielding v (k3,e3) (k2,e2) -> (\e3' e2' -> IfYielding v (k3,e3') (k2,e2')) <$> go e3 <*> go e2
+      _ | Just ds <- destructAOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
+        | Just ds <- destructVOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
+        | otherwise -> Nothing
+  where
+    go = unwrap val ty
+
 -- replace each jump to a join point
 substJump :: Name -> ([AType] -> [VVal] -> VExpr) -> VExpr -> VExpr
 substJump j f = runIdentity . substJumpM j (\ts vs -> Identity (f ts vs))
