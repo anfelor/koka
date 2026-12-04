@@ -416,11 +416,12 @@ closureParams args
   | length args > closureMaxArgs = (["lean_object** _args"], [text ("lean_object* " ++ a ++ " = _args[" ++ show i ++ "];") | (i,a) <- zip [0 :: Int ..] args])
   | otherwise = (["lean_object* " ++ a | a <- args], [])
 
--- A closure: a C function that takes the captured leaves (boxed, as Lean's closures hold
--- objects) and the parameters, which are objects, in an array if they are more than a closure
--- passes one by one. Applying it consumes the closure and passes the captures owned, as the
--- closure's body owns them. A token parameter is Lean's world, which the body ignores. The
--- globals extracted by `Passes.Closed` can contain lambdas whose former captures are now globals.
+-- A closure: a C function that takes the captured leaves and the parameters, all objects (as
+-- Lean's closures hold objects, elaboration boxes scalar captures), in an array if they are
+-- more than a closure passes one by one. Applying it consumes the closure and passes the
+-- captures owned, as the closure's body owns them. A token parameter is Lean's world, which
+-- the body ignores. The globals extracted by `Passes.Closed` can contain lambdas whose former
+-- captures are now globals.
 genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G String
 genLam cx ps r e
   | Call f [] vs <- e, Just tgt@Target{ tgtCall = Entry } <- M.lookup f (cxTargets cx)
@@ -441,21 +442,19 @@ genLam cx ps r e
                                          return (x,ls)
        pls <- mapM (\(_,_,t) -> leavesOf t) [p | p@(_,_,t) <- ps, t /= VToken]
        rls <- leavesOf r
-       let fixed = [(l,n) | (x,ls) <- capLeaves, (l,n) <- zip ls (leafNames x (length ls))]
+       let fixed = concat [leafNames x (length ls) | (x,ls) <- capLeaves]
            arity = length fixed + length ps
        if not (all (== [LObj]) (rls : pls)) then fail "a closure with parameters or result that are not objects"
-       else if LCredit `elem` map fst fixed then fail "a credit captured by a closure"
+       else if not (all (all (== LObj) . snd) capLeaves) then fail "a closure that captures a value that is not an object"
        else do
          fn <- fresh "lt_lam"
-         cs <- mapM (const (fresh "c")) fixed
          body <- genE cx{ cxGamma = M.union (M.fromList [(x,V t) | (x,_,t) <- ps]) (cxGamma cx), cxJoins = M.empty } DReturn e
-         let (params,loadArgs) = closureParams (cs ++ [if t == VToken then "_world" else localName x | (x,_,t) <- ps])
-             loads = loadArgs ++ [text (cType l ++ " " ++ n ++ " = " ++ convert LObj l c ++ ";") | ((l,n),c) <- zip fixed cs]
+         let (params,loads) = closureParams (fixed ++ [if t == VToken then "_world" else localName x | (x,_,t) <- ps])
          modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ body)) : stLams st })
          if null fixed then staticClosure fn arity else do
            c <- fresh "clo"
            return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ fn, show arity, show (length fixed)] ++ ";")
-                           : [call "lean_closure_set" [c, show i, convert l LObj n] ++ ";" | (i,(l,n)) <- zip [0 :: Int ..] fixed]) c)
+                           : [call "lean_closure_set" [c, show i, n] ++ ";" | (i,n) <- zip [0 :: Int ..] fixed]) c)
   where
     isVar v = case v of { Var _ -> True; _ -> False }
 

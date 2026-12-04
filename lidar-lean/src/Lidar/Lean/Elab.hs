@@ -27,8 +27,9 @@ an action. Where code without a token calls an action, the call is a `[total]` r
 
 Where the type of a value and the type it is used at differ, elaboration converts through
 @any*@: @up@ and @let cast@ for pointers (or a @let cast@ between them), @Scalar@ boxes for raw values, and boxed sums for
-enumerations, as Lean boxes them. Closures take and return @any*@; a partial application of a
-constant is a closure that converts the remaining arguments and the result.
+enumerations, as Lean boxes them. Closures take and return @any*@, and capture only objects
+(`capture`); a partial application of a constant is a closure that converts the remaining
+arguments and the result.
 -}
 module Lidar.Lean.Elab( elabDump ) where
 
@@ -42,7 +43,7 @@ import Lidar.Build( K, compose, prodVal )
 import Lidar.Env( M, evalM, asks, local, get, put )
 import Lidar.Types( Types(alphaEq), vtInt, vtString, withToken, unToken, tokenParam )
 import Lidar.Layout( isEnum )
-import Lidar.Traversal( child, within )
+import Lidar.Traversal( child, within, fvV )
 import Lidar.Elab.Representation( boxA, shapeLeaves, leafCons, injA, caseSum, conValue )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls
@@ -263,9 +264,9 @@ elabCode res code
                          return (kv (Let p te e (Proj (Var p) 0 (field 0) (Proj (Var p) 1 (field 1) body))))
                     (Nothing, _) -> kv <$> bindValue x n tx e te (elabCode res k)
       D.Fun f k ->
-        do lam <- elabLam f
+        do (kl,lam) <- elabLam f
            bindLocal (D.funVar f) (D.funName f) anyT $ \p ->
-             Let p anyT (Ret lam) <$> elabCode res k
+             kl . Let p anyT (Ret lam) <$> elabCode res k
       -- Perceus expects closed join points: the locals that the body captures become
       -- parameters (before those of the join point), which every jump passes on
       D.Jp f k ->
@@ -413,39 +414,78 @@ elabConst action c as
                                      return (k0 . k1 . k2, e, te)
          _ -> fail ("unknown constant " ++ c)
 
--- The partial application of `f` to `as`: a closure that takes the remaining arguments at
--- `any*`, converts them, calls `f` and converts its result to `any*` (see `resultAny`). That of
--- an action takes the token for the state of the world. The closure entry of a constant
--- (`Decls.closureEntry`) takes and returns `any*`, so its closure only passes the arguments on:
--- C generation points the closure to the entry, as Lean does.
+-- The partial application of `f` to `as`: a closure that captures the given arguments (see
+-- `capture`), takes the remaining arguments at `any*`, converts them, calls `f` and converts
+-- its result to `any*` (see `resultAny`). That of an action takes the token for the state of
+-- the world. The closure entry of a constant (`Decls.closureEntry`) takes and returns `any*`,
+-- so its closure only passes the arguments on: C generation points the closure to the entry,
+-- as Lean does.
 closure :: Name -> [(Mode,VType)] -> VType -> [D.Arg] -> E (K,VVal)
 closure f ps r as
   = do let (given,rest) = splitAt (length as) (map snd ps)
            (rest',token) = tokenParam [((),t) | t <- rest]
        (k,vs) <- args as given
+       caps <- zipWithM capture given vs
        xs <- mapM (const (fresh "a")) rest'
        cs <- zipWithM (\x (_,t) -> coerce anyT t (Var x)) xs rest'
        (tparam,_) <- tokenBinder token
-       body <- resultAny r (Call f [] (vs ++ map snd cs ++ [Var t | (t,_,_) <- tparam]))
-       return (k, lambda ([(x,Owned,anyT) | x <- xs] ++ tparam) (anyResult r) (compose (map fst cs) body))
+       body <- resultAny r (Call f [] ([v | (_,_,v) <- caps] ++ map snd cs ++ [Var t | (t,_,_) <- tparam]))
+       return (k . compose [ko | (ko,_,_) <- caps], lambda ([(x,Owned,anyT) | x <- xs] ++ tparam) (anyResult r) (compose ([ki | (_,ki,_) <- caps] ++ map fst cs) body))
 
 -- A local function: a closure that converts its arguments from `any*` and its result to
--- `any*`. That of an action takes the token for the state of the world.
-elabLam :: D.FunDecl -> E VVal
+-- `any*`, and that captures its scalar locals at `any*` (see `capture`). That of an action
+-- takes the token for the state of the world. Returns the bindings of the boxed captures
+-- beside the closure.
+elabLam :: D.FunDecl -> E (K,VVal)
 elabLam (D.FunDecl _ _ ps t b)
   = do is <- inds
+       ls <- asks cLocals
        let (ts0,r) = funTypes is (map D.paramType ps) (resultType (length ps) t)
            (ts,token) = tokenParam [((),s) | s <- ts0]
            (own,world) = splitAt (length ts) ps
+       caps <- sequence [ do (ko,ki,v) <- capture s (Var p)
+                             q <- fresh "y"
+                             return (ko, ki . Let q s (Ret v), (y,(q,s)))
+                        | y <- S.toList (S.difference (freeVars b) (S.fromList (map D.paramVar ps)))
+                        , Just (p,s) <- [M.lookup y ls], isScalarRep s ]
        xs <- mapM (const (fresh "a")) own
        let vs = [varPath (D.paramVar p) (D.paramName p) | p <- own]
        cs <- zipWithM (\x (_,s) -> coerce anyT s (Var x)) xs ts
        (tparam,withTok) <- tokenBinder token
        body <- local (\c -> c{ cRests = M.empty, cBorrowed = borrowedLocals S.empty b })
-                 (withLocals (zip (map D.paramVar own) (zip vs (map snd ts))) (withTok (worlds world (elabCode r b))))
+                 (withLocals ([l | (_,_,l) <- caps] ++ zip (map D.paramVar own) (zip vs (map snd ts)))
+                    (withTok (worlds world (elabCode r b))))
        body' <- resultAny r body
        let binds = [Let v s (Ret c) | (v,(_,s),(_,c)) <- zip3 vs ts cs]
-       return (lambda ([(x,Owned,anyT) | x <- xs] ++ tparam) (anyResult r) (compose (map fst cs ++ binds) body'))
+       return (compose [ko | (ko,_,_) <- caps]
+              , lambda ([(x,Owned,anyT) | x <- xs] ++ tparam) (anyResult r) (compose ([ki | (_,ki,_) <- caps] ++ map fst cs ++ binds) body'))
+
+-- A value of type `t` that a closure captures. Lean's closures hold objects, so the closure
+-- captures only variables of objects: a value of a scalar representation (`isScalarRep`) is
+-- boxed at `any*` before the closure and converted back in its body, and another value (such
+-- as the box of a scalar) is bound before it. The IR then has the box, and checks its release.
+-- Returns the binding before the closure, the conversion in its body and the value there. A
+-- value without free variables stays in the body.
+capture :: VType -> VVal -> E (K,K,VVal)
+capture t v
+  | S.null (fvV v) = return (id, id, v)
+  | isScalarRep t
+  = do c <- fresh "capture"
+       (ko,a) <- coerce t anyT v
+       (ki,w) <- coerce anyT t (Var c)
+       return (ko . Let c anyT (Ret a), ki, w)
+  | Var _ <- v = return (id, id, v)
+  | otherwise
+  = do c <- fresh "capture"
+       return (Let c t (Ret v), id, Var c)
+
+-- whether a type is represented by a scalar: a raw value or an enumeration
+isScalarRep :: VType -> Bool
+isScalarRep t
+  = case t of
+      VRaw _ -> True
+      VSum _ -> isEnum t
+      _ -> False
 
 -- a closure with parameters and result, as a value of type `any*`
 lambda :: [(Path,Mode,VType)] -> VType -> VExpr -> VVal
