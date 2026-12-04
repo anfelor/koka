@@ -773,8 +773,8 @@ genLam cx ps r e
 lamFree :: [(Path,Mode,VType)] -> VExpr -> S.Set Path
 lamFree ps e = fvA (Lam ps VUnit e)
 
--- The parameters of a function or closure in C: the effect token has no representation (see
--- "The effect token" in `Syntax`), so it is left out, and the body declares it as a local.
+-- The parameters of a function or closure in C: the world token has no representation (see
+-- "The world token" in `Syntax`), so it is left out, and the body declares it as a local.
 erased :: [(Path,VType)] -> ([(Path,VType)],[Doc])
 erased ps = ([p | p@(_,t) <- ps, not (isToken t)], [unitLocal x | (x,t) <- ps, isToken t])
 
@@ -916,7 +916,7 @@ genE cx dest expr
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
       -- the token is a unit (`erased`), so the result of e has the layout of the result
-      Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V VToken)) dest e
+      Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V VWorld)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       -- the bodies of recursive join points are a loop, which only sees the group itself
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
@@ -1271,7 +1271,7 @@ callSig cx f tys
 genExtern :: Ctx -> Dest -> Name -> [AType] -> [VVal] -> Extern -> G [Doc]
 genExtern cx dest f tys vs ext
   = do (ps0,r0) <- callSig cx f tys
-       -- the token has no representation, so a result `W ⊗ KCtx` is a `W` in C
+       -- the token has no representation, so a result `W ⊗ World` is a `W` in C
        let ps = passed ps0 ps0
            r = fromMaybe r0 (unToken r0)
        rct <- ctype r

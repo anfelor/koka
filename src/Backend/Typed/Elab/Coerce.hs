@@ -128,7 +128,7 @@ unboxAV t a
       VCtx _ _ _  -> unbox Unbox
       VCell _ _   -> unbox Unbox
       VOrNull _   -> unbox Unbox
-      VToken      -> unbox Unbox
+      VWorld      -> unbox Unbox
   where
     unbox form = do x <- fresh "x"
                     return (form a x, Var x)
@@ -147,7 +147,7 @@ unboxLeaf t j y
 castable :: VType -> VType -> Bool
 castable from to = alphaEq (eraseEv from) (eraseEv to) && holdsToken from == holdsToken to
 
--- `to` is `from` with `?`s and tokens added to the results of functions (`V` to `V? ⊗ KCtx`),
+-- `to` is `from` with `?`s and tokens added to the results of functions (`V` to `V? ⊗ World`),
 -- where function parameters are contravariant and all other types are compared as they are
 addsNull :: VType -> VType -> Bool
 addsNull from to
@@ -197,7 +197,7 @@ castV from to v
 -- `to` follows their instances. Where these differ only in `?`s and tokens (an effect variable
 -- instantiated at a total effect), a function value is wrapped (`wrapped`), whose results are
 -- tested for null, and a value that holds functions under a type constructor, as in
--- `list<(int, KCtx) -> int? ⊗ KCtx>` at `list<(int) -> int>`, is cast (`[cast-ev]`): this
+-- `list<(int, World) -> int? ⊗ World>` at `list<(int) -> int>`, is cast (`[cast-ev]`): this
 -- trusts Koka's typing. A `V?` at a `V` is tested for null (`extractNull`).
 coerceInst :: VType -> VType -> VVal -> E (K,VVal)
 coerceInst from to v
@@ -222,7 +222,7 @@ isNull t = case t of
              _ -> False
 
 -- The expression `e : from` at the type `to`. Where both may be the dummy of a yield, a
--- result `U? ⊗ KCtx` is tested for a yield (`yieldingCase` on its token), its U is
+-- result `U? ⊗ World` is tested for a yield (`yieldingCase` on its token), its U is
 -- extracted (`[is-null]`), and the yielding branch is the dummy (`Build.yieldedWith`).
 -- Otherwise, Koka does not test the result: it knows that it cannot yield (such as the
 -- result of an effect-polymorphic function at a total effect, of a `deref`, or of a call
@@ -275,7 +275,7 @@ testedAt from to
 -- and the branch that does not yield, which binds the value to `testVar`, each given its new token.
 data Test = Test{ testVar :: Path, testType :: VType, testYielding :: Path -> E VExpr, testValue :: Path -> E VExpr }
 
--- `e : from` at `to` (`t? ⊗ KCtx`), followed by the test `test` of its result, whose value is
+-- `e : from` at `to` (`t? ⊗ World`), followed by the test `test` of its result, whose value is
 -- bound at `t`. Where the coercion tests the result itself (`tested`), the coercion moves into
 -- the branch of that test that does not yield, which continues with `test`: one test remains,
 -- as in Koka's C backend. If `e` always yields (`coerceYielded`), that branch is `unreachable`.
@@ -291,7 +291,7 @@ coerceTested always from to e test
        testOn to0 e' test (\r0 k -> IsNull (Var r0) (Unreachable Nothing (testType test)) . (,) (testVar test) <$> testValue test k)
   | otherwise = failE ("a test for a yield of a result without a token: " ++ ppr to)
 
--- `e : u ⊗ KCtx` tested for a yield, whose branch that does not yield is `value`, given the
+-- `e : u ⊗ World` tested for a yield, whose branch that does not yield is `value`, given the
 -- value `r.0` and the new token
 testOn :: VType -> VExpr -> Test -> (Path -> Path -> E VExpr) -> E VExpr
 testOn u e test value
@@ -317,7 +317,7 @@ yieldingCase k m3 m2
        return (Let p (withToken tbool) (Call (toLidar nameYielding) [] [k])
                  (Proj (Var p) 0 b (Proj (Var p) 1 k' (CaseV (Var b) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))))
 
--- `e : U?` or `U? ⊗ KCtx`, which Koka does not test, at `to`: its U is extracted by a test for
+-- `e : U?` or `U? ⊗ World`, which Koka does not test, at `to`: its U is extracted by a test for
 -- null, which fails only if Koka's typing is wrong (cast instead where `envTrusted`)
 checked :: VType -> VType -> VExpr -> E VExpr
 checked from to e
@@ -343,7 +343,7 @@ coerceTo from to e ret
        (k,v) <- coerce from to (Var r)
        return (Let r from e (k (ret v)))
 
--- `e : from₀ ⊗ KCtx` at `to₀ ⊗ KCtx` (`to`), tested for a yield if `from₀` may be the dummy
+-- `e : from₀ ⊗ World` at `to₀ ⊗ World` (`to`), tested for a yield if `from₀` may be the dummy
 -- (whose branch that does not yield is `unreachable` if `e` always yields)
 tested :: Bool -> VType -> VType -> VType -> VExpr -> E VExpr
 tested always from0 to0 to e

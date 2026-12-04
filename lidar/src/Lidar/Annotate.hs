@@ -99,7 +99,7 @@ annE c expr w
       CastEv u t e -> do u' <- annTy c u
                          t' <- annTy c t
                          CastEv u' t' <$> annE c e u'
-      Total k e -> Total k <$> annE (bindVars [(k,V VToken)] c) e (withToken w)
+      Total k e -> Total k <$> annE (bindVars [(k,V VWorld)] c) e (withToken w)
       Exceptional e -> Exceptional <$> annE c e w
       Call f ts vs -> case funSig env f ts of
                         Right (ps,_) | length ps == length vs -> Call f ts <$> zipWithM (checkV c) vs ps

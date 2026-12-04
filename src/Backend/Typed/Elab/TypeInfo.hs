@@ -86,7 +86,7 @@ elabHigher nt tp
 
 -- The result of a function whose calls may yield, as Koka's monadic translation decides
 -- (`Core.isMonType`), may be the dummy of a yield (`W?`). A function whose effect is more than
--- `div` (`needsToken`, which every effect that may yield needs) takes the effect token as its
+-- `div` (`needsToken`, which every effect that may yield needs) takes the world token as its
 -- last parameter and returns it as the last field of its result (`Types.withToken`).
 -- Inside a type argument, every function type takes the token and may return null (`Conv`).
 elabFunType :: Newtypes -> Type -> Tr AType
@@ -99,14 +99,14 @@ elabFunTypeC c nt tp
       TForall tvs rho -> forallA (map tvarId (filter tvarStar tvs)) <$> elabFunTypeC c nt rho
       TFun pars eff res -> let token = c == Uniform || needsToken eff
                                mayNull = c == Uniform || isMonEffect eff
-                           in AFun <$> ((++ [(Owned,VToken) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
+                           in AFun <$> ((++ [(Owned,VWorld) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
                                    <*> ((if token then withToken else id) . (if mayNull then orNull else id) <$> elabTypeC c nt res)
       _ -> do t <- elabTypeC c nt tp
               case t of
                 VPtr a -> Right a
                 _      -> Left ("quantification over a non-pointer type: " ++ show t)
 
--- Whether a function with the effect `eff` takes the effect token: its effect is open, or has
+-- Whether a function with the effect `eff` takes the world token: its effect is open, or has
 -- a label other than `div`.
 needsToken :: Effect -> Bool
 needsToken eff

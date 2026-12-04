@@ -258,7 +258,7 @@ fipE expr
         -> do env <- asks fEnv
               t <- liftE (globType env g ts)
               bind [(x,V t)] (fipE e)
-      Total k e -> bind [(k,V VToken)] (fipE e)
+      Total k e -> bind [(k,V VWorld)] (fipE e)
       Drop x e
         -> do t <- typeOfVar x
               u <- untracked t

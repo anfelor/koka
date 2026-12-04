@@ -244,7 +244,7 @@ ruE expr
       CtxCopy{} -> plain
       CastEv{} -> plain
       Exceptional{} -> plain
-      Total k e -> Total k <$> bind [(k,V VToken)] (ruE e)
+      Total k e -> Total k <$> bind [(k,V VWorld)] (ruE e)
       Memoize{} -> plain
       Dup n x e -> Dup n x <$> ruE e
       -- destructuring forms are handled above

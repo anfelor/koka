@@ -44,7 +44,7 @@ data Env = Env{ envNT :: Newtypes, envTypes :: TypeDefs, envLocals :: S.Set Name
               , envFields :: M.Map Name (K,VVal), envResult :: VType, envBinders :: M.Map Name VType
               , envExterns :: S.Set Name, envTrusted :: Bool }
 
--- `stToken`: the current effect token, if the expression is token-threaded (see "The effect
+-- `stToken`: the current world token, if the expression is token-threaded (see "The world
 -- token" in `Syntax`). Elaboration follows the order of evaluation: a call takes the token,
 -- and a binder of the result of a call sets the next one.
 -- `stOuter`: whether a token is in scope that the expression does not thread, as in a `let`

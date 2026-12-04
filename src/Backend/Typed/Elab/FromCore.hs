@@ -129,7 +129,7 @@ elabFunDef inl def pars body
 tokenBinder :: [(Mode,VType)] -> E ([(Path,Mode,VType)],Maybe Path)
 tokenBinder ps
   | snd (tokenParam ps) = do k <- fresh "k"
-                             return ([(k,Owned,VToken)], Just k)
+                             return ([(k,Owned,VWorld)], Just k)
   | otherwise = return ([], Nothing)
 
 elabValDef :: C.Def -> E (Def,Sig)
@@ -208,7 +208,7 @@ funTypeOf nt isExt n tp = adjust <$> elabFunType nt tp
   where
     adjust a = case a of
                  AForall tvs b -> AForall tvs (adjust b)
-                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,VToken)], withToken r) else (ps,r)
+                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,VWorld)], withToken r) else (ps,r)
                               in AFun [(m, if i `elem` nullParams n then orNull t else t) | (i,(m,t)) <- zip [0 :: Int ..] ps']
                                       (if isExt && n `notElem` yieldPrims then noNull r' else r')
                  _ -> a
@@ -315,7 +315,7 @@ elabJoin expr
 -- (and its jumps pass it). The binder and the token in the body of a join point.
 joinToken :: E ([(Path,Mode,VType)],Maybe Path)
 joinToken = do r <- result
-               if isJust (unToken r) then tokenBinder [(Owned,VToken)] else return ([],Nothing)
+               if isJust (unToken r) then tokenBinder [(Owned,VWorld)] else return ([],Nothing)
 
 -- a value of type `t` at the type `result`, with the current token if that is token-threaded
 retAt :: VType -> VVal -> E VExpr
@@ -386,7 +386,7 @@ elabLet tl def body
     ownField en (C.Var (TName y _) _) = (,) <$> M.lookup y (envFields en) <*> M.lookup y (envBinders en)
     ownField _ _ = Nothing
 
--- `val x = e₁` followed by a test for a yield: the result `r : t? ⊗ KCtx` of `e₁` is tested on
+-- `val x = e₁` followed by a test for a yield: the result `r : t? ⊗ World` of `e₁` is tested on
 -- its token `r.1` (`yieldingCase`), and the non-yielding branch extracts `x` from `r.0`
 -- (`[is-null]`). Each branch continues with its new token. Where `e₁` is a call whose result
 -- is coerced and tested itself, that test is the only one (`elabTested`). The branches are
@@ -422,7 +422,7 @@ elabTested expr test
                  coerceTested False r r e test
 
 -- `let x : t = e in □`, and the type of x. In a token-threaded expression, an `e` that calls
--- something that takes a token (`usesToken`) is elaborated at `t ⊗ KCtx`, whose token is the
+-- something that takes a token (`usesToken`) is elaborated at `t ⊗ World`, whose token is the
 -- next one; any other `e` does not see the token. In code without a token, such an `e` is one
 -- `[total]` region (`region`). An `e` that may be the dummy of a yield,
 -- which Koka does not test (`mayBeDummy`), is elaborated at `t?`: its uses test it for null,

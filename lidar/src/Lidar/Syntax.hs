@@ -85,51 +85,51 @@
     but `[ctx-append]`, `[plug]` and `[ctx-copy]` write to existing blocks, so they are
     expressions.
 
+  Nullable values
+
+    `V?` is a V or its *null*, a dummy value that stands for no V. It has the layout of V. If V
+    has a *niche* (a pointer, or the tag of a sum or an enum, also as a leaf of a product:
+    `Layout.niche`), the null has a pattern that no valid V has, and `[is-null]` tests it:
+    every pointer is a shared null block, the tags of sums and enums are all ones, and raw
+    values are garbage. Otherwise V is *full*: every bit pattern is a valid V, and `[is-null]`
+    takes the value branch. `?` is an unboxed type former only: a type variable never stands
+    for a `V?`, a heap block never contains one (`Types.wellNull`), and `V??` is `V?`. V
+    contains no credits, cells or tokens. There is no subtyping: W becomes `W?` by `[some]`,
+    `[cast-ev]` or eta-expansion, and `[is-null]` extracts a W from a `W?`.
+
+  The world token
+
+    A function may take the token `World` as its last parameter and return it as the last field
+    of its result: `(V̄, World) -> W ⊗ World`. The token stands for the state of the world. It
+    is linear (never duplicated or dropped, never in a heap block, under `?` or in a closure
+    capture), so passes can neither drop nor reorder calls that take it. It has no runtime
+    representation: its layout is that of 𝟙, and code generation leaves out token parameters
+    and arguments. Code without a token can call a function that needs one in a `[total]`
+    region, which makes a token and drops the token of its result.
+
   Effect yields
 
-    Koka compiles effects to a monadic form: while an effect yields, a call returns a dummy
-    value and sets a global flag. The dummy is the *null* of its type (see `V?` below): every
-    pointer is Koka's shared `box-any`, the tags of sums and enums are all ones, and raw
-    values are garbage. A function that may yield returns `W? ⊗ KCtx`, and the dummy is
-    `ret (null, k)`. The flag is read by an external that takes and returns the token (see
-    "The effect token" below), and a `case` on its result is an ordinary branch; `[is-null]`
-    extracts a W from a `W?`. So a missing or misplaced flag test is a semantic error, never a
-    memory-safety one (apart from the unchecked `[cast-ev]` that removes a `?`). There is no
-    subtyping: elaboration converts between W and `W?` with `[some]`, `[cast-ev]` or by
-    eta-expansion. A result that may be the dummy has a `?` at the top of its type (beside the
+    Koka's use of both. Koka compiles effects to a monadic form: while an effect yields, a call
+    returns a dummy value and sets a global flag. A function whose effect is more than `div`
+    takes the world token, and one that may yield returns `W? ⊗ World`, where the dummy is
+    `ret (null, k)` (its pointers are Koka's shared `box-any`). Total and `div` code has no
+    token; where it calls a function that needs one (an effect-polymorphic function at a total
+    instance, a handler, a local variable), it uses `[total]`. The flag is part of the state of
+    the world: it is read by the external `yielding`, which takes and returns the token, and a
+    `case` on its result is an ordinary branch. So a missing or misplaced flag test is a
+    semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]` that
+    removes a `?`). A result that may be the dummy has a `?` at the top of its type (beside the
     token, `Types.yields`). Passes know nothing about the flag. Elaboration tests a result
     that may be the dummy where it binds it, as
 
       let r = e₁ in let r₀ = r.0 in let k = r.1 in
-      let p : bool ⊗ KCtx = yielding(k) in let b = p.0 in let k' = p.1 in
+      let p : bool ⊗ World = yielding(k) in let b = p.0 in let k' = p.1 in
       case b of { True -> exceptional e₃; False -> is-null r₀ of { null -> unreachable; y -> e₂ } }
 
     or casts it; that is its own discipline, and no pass relies on it. The flag is clear in
     e₂, so r₀ is not null unless Koka's invariant "the flag is set iff the result is null" is
     broken. The yielding branch e₃ passes on the dummy as `ret (null, k')`, or extends the
     continuation; it is `[exceptional]`, as `fip` functions are only `fip` if no effect yields.
-
-  Nullable values
-
-    `V?` has the layout of V, and its null is the dummy of a yield. If V has a *niche* (a
-    pointer, or the tag of a sum or an enum, also as a leaf of a product: `Layout.niche`),
-    the null has a pattern that no valid V has, and `[is-null]` tests it. Otherwise V is
-    *full*: every bit pattern is a valid V, and `[is-null]` takes the value branch. `?` is an
-    unboxed type former only: a type variable never stands for a `V?`, a heap block never
-    contains one (`Types.wellNull`), and `V??` is `V?`. V contains no credits, cells or tokens.
-
-  The effect token
-
-    A function whose effect is more than `div` takes the token `KCtx` as its last parameter
-    and returns it as the last field of its result: `(V̄, KCtx) -> W? ⊗ KCtx` if it may yield,
-    and `(V̄, KCtx) -> W ⊗ KCtx` otherwise. The token stands for the state of the world,
-    including the yield flag. It is linear (never duplicated or dropped, never in a heap block,
-    under `?` or in a closure capture), so passes can neither drop nor reorder effectful calls,
-    including the external that reads the yield flag. It has no runtime representation: its
-    layout is that of 𝟙, and code generation leaves out token parameters and arguments.
-    Total and `div` code has no token; where it calls a function that needs one (an
-    effect-polymorphic function at a total instance, a handler, a local variable), the code
-    is a `[total]` region, which makes a token and drops the token of its result.
 -}
 module Lidar.Syntax where
 
@@ -224,9 +224,9 @@ data Side = Whnf | Delay
 --   `[lock]`, and other references must see a τ once `[memoize]` fills it. Cells are linear:
 --   never duplicated or dropped, but consumed by `[memoize]`, `[if-unique-cell]`, or a call or
 --   jump with a cell parameter. They never occur inside another type or a closure. A `cell_n` can be used where `cell_m` is expected if m ≤ n.
--- - `V?` is a `V` or its null, the dummy value of an effect yield (see "Nullable values"
---   above), with the layout of `V`.
--- - `KCtx` is the effect token (see "The effect token" above), with the layout of `𝟙`. Like a
+-- - `V?` is a `V` or its null, a dummy value (see "Nullable values" above), with the layout
+--   of `V`.
+-- - `World` is the world token (see "The world token" above), with the layout of `𝟙`. Like a
 --   cell, it is linear, but it may be a field of a product.
 data VType = VPtr AType                 -- A*
            | VUnit                      -- 𝟙
@@ -237,8 +237,8 @@ data VType = VPtr AType                 -- A*
            | VReuse Fill Int (Maybe Contents) -- ◇n[k; p : V] or ◆n[k; p : V]: if nonempty, an n-byte block with tag k containing p
            | VCtx Fill AType AType      -- ctx⟨A,B⟩ or ctx⁺⟨A,B⟩: an A with a hole of type B*, nonempty if full
            | VCell Int AType            -- cell_n⟨τ⟩: the n-byte block of a lazy value under evaluation
-           | VOrNull VType              -- V?: a V, or the dummy value of an effect yield (`Types.orNull`)
-           | VToken                     -- KCtx: the effect token
+           | VOrNull VType              -- V?: a V, or its null (`Types.orNull`)
+           | VWorld                     -- World: the world token
            deriving (Eq,Show)
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
@@ -728,8 +728,8 @@ data VExpr
   -- `cast-ev`, injects a value into `?` at the top of a type.
   | CastEv VType VType VExpr
 
-  --   Γ contains no KCtx    Γ, k : KCtx | ∅ ⊢ e : W ⊗ KCtx
-  --  ───────────────────────────────────────────────────── [total]
+  --   Γ contains no World    Γ, k : World | ∅ ⊢ e : W ⊗ World
+  --  ───────────────────────────────────────────────────────── [total]
   --   Γ | J ⊢ total k. e : W
   --
   -- A region of code without a token whose body needs one: it makes the token k, and drops
@@ -854,8 +854,8 @@ data VExpr
   -- The value branch runs only with a valid V: if v is not null, it runs; if v is null and V
   -- is full, either branch may run (code generation takes the value branch without a test).
   -- For a variable scrutinee z, the binder is z.some, which stands for z itself, and z is
-  -- trivial in the null branch: the null holds no references (its `box-any` pointers are
-  -- never dropped).
+  -- trivial in the null branch: the null holds no references (its pointers, to a shared
+  -- block, are never dropped).
   | IsNull VVal VExpr (Path,VExpr)
 
   --   Γ₁ ⊢ v :^ raw    type(lᵢ) = raw    Γ₂ ⊢ eᵢ : W    Γ₂ ⊢ e : W

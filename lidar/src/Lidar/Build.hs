@@ -20,8 +20,8 @@ compose :: [K] -> K
 compose = foldr (.) id
 
 -- The dummy of a yield with the token `k` at the type `W`, the result of a token-threaded
--- function: `ret (null, k) : V? ⊗ KCtx`, where `W` is `V? ⊗ KCtx` or `V ⊗ KCtx`, cast to `W`
--- if that is not `V? ⊗ KCtx`.
+-- function: `ret (null, k) : V? ⊗ World`, where `W` is `V? ⊗ World` or `V ⊗ World`, cast to `W`
+-- if that is not `V? ⊗ World`.
 yieldedWith :: VType -> VVal -> VExpr
 yieldedWith w k
   | alphaEq w u = dummy

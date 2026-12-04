@@ -198,7 +198,7 @@ inferExpr env g js expr
       Total k e -> do case [x | (x,t) <- M.toList g, tokenTy t] of
                         x : _ -> Left ("total region where the token " ++ show x ++ " is in scope")
                         [] -> return ()
-                      t <- inferE env (M.insert k (V VToken) g) noJoins e
+                      t <- inferE env (M.insert k (V VWorld) g) noJoins e
                       maybe (Left ("total region whose body has the type " ++ ppr t ++ " without a token")) return (unToken t)
       Exceptional e -> inferE env g noJoins e
       CtxCopy c -> do t <- inferV env g c
@@ -468,7 +468,7 @@ checkReuseTy ty = case ty of
     VCell n a -> do when (n < 0) (Left "negative cell size")
                     checkReuseTy (A a)
     VOrNull b -> inner b
-    VToken -> return ()
+    VWorld -> return ()
     VUnit -> return ()
     VRaw _ -> return ()
   A a -> case a of

@@ -65,7 +65,7 @@ traverseReuseContents f = goV
       VCtx fl a b -> VCtx fl <$> goA a <*> goA b
       VCell n a -> VCell n <$> goA a
       VOrNull b -> VOrNull <$> goV b
-      VToken -> pure t
+      VWorld -> pure t
       VUnit -> pure t
       VRaw _ -> pure t
     goA a = case a of
@@ -120,7 +120,7 @@ substV sub t
       VCtx f a b -> VCtx f (substA sub a) (substA sub b)
       VCell n a -> VCell n (substA sub a)
       VOrNull b -> VOrNull (substV sub b)
-      VToken    -> t
+      VWorld    -> t
 
 substA :: Sub -> AType -> AType
 substA sub a
@@ -177,7 +177,7 @@ tvarsV bind t
       VCtx _ a b    -> varsA a ++ varsA b
       VCell _ a     -> varsA a
       VOrNull b     -> varsV b
-      VToken        -> []
+      VWorld        -> []
   where
     varsV = tvarsV bind
     varsA = tvarsA bind
@@ -215,7 +215,7 @@ isPtr t
       VCtx _ _ _  -> False
       VCell _ _   -> False
       VOrNull _   -> False
-      VToken      -> False
+      VWorld      -> False
 
 eqV :: VType -> VType -> Bool
 eqV s t
@@ -320,7 +320,7 @@ checkDupType t
   = case t of
       V (VReuse _ _ _) -> Left "dup of a reuse credit"
       V (VCell _ _) -> Left "dup of a cell"
-      V VToken -> Left "dup of a token"
+      V VWorld -> Left "dup of a token"
       _ -> Right ()
 
 -- Boxed sum alternatives must have a tag determined by their construction: sums are flat and
@@ -351,7 +351,7 @@ containsLinear = go
        VReuse _ _ _ -> True
        VCtx _ _ _ -> False
        VCell _ _ -> True
-       VToken -> True
+       VWorld -> True
        VOrNull b -> go (V b)
     go (A a) = case a of
        ABox v -> go (V v)
@@ -385,7 +385,7 @@ wellNull ty
       VReuse _ _ p -> maybe True (\(Contents _ _ s) -> goV s) p
       VCtx _ a b -> goA a && goA b
       VCell _ a -> goA a
-      VToken -> True
+      VWorld -> True
       VUnit -> True
       VRaw _ -> True
     goA a = case a of
@@ -425,7 +425,7 @@ underNull :: (VType -> VType) -> VType -> VType
 underNull f (VOrNull t) = orNull (f t)
 underNull f t = f t
 
--- Whether a result may be the dummy of a yield: `V?`, or `V? ⊗ KCtx` (see "Effect yields" in
+-- Whether a result may be the dummy of a yield: `V?`, or `V? ⊗ World` (see "Effect yields" in
 -- `Syntax`).
 yields :: VType -> Bool
 yields t
@@ -440,7 +440,7 @@ eraseEv :: VType -> VType
 eraseEv t
   = case t of
       VOrNull v -> eraseEv v
-      VToken -> VUnit
+      VWorld -> VUnit
       VPtr a -> VPtr (eraseA a)
       VSum ts -> VSum [(c,eraseEv s) | (c,s) <- ts]
       VProd fs -> prodFields [(f,eraseEv s) | (f,s) <- fs, not (isToken s)]
@@ -466,37 +466,37 @@ eraseEv t
       AAny -> a
       APrim _ -> a
 
--- the effect token
+-- the world token
 isToken :: VType -> Bool
 isToken t
   = case t of
-      VToken -> True
+      VWorld -> True
       _ -> False
 
 -- whether a value of a type holds a token (not behind a pointer)
 holdsToken :: VType -> Bool
 holdsToken t
   = case t of
-      VToken -> True
+      VWorld -> True
       VProd fs -> any (holdsToken . snd) fs
       VSum ts -> any (holdsToken . snd) ts
       VExists _ b -> holdsToken b
       _ -> False
 
--- the result `V` of a token-threaded function as `V ⊗ KCtx`
+-- the result `V` of a token-threaded function as `V ⊗ World`
 withToken :: VType -> VType
-withToken v = prodV [v,VToken]
+withToken v = prodV [v,VWorld]
 
--- the result `V` of `V ⊗ KCtx`, if it is one
+-- the result `V` of `V ⊗ World`, if it is one
 unToken :: VType -> Maybe VType
 unToken t
   = case t of
-      VProd [(_,v),(_,VToken)] -> Just v
+      VProd [(_,v),(_,VWorld)] -> Just v
       _ -> Nothing
 
 -- the parameters of a function without its token, and whether it has one
 tokenParam :: [(a,VType)] -> ([(a,VType)],Bool)
 tokenParam ps
   = case reverse ps of
-      (_,VToken) : rest -> (reverse rest,True)
+      (_,VWorld) : rest -> (reverse rest,True)
       _ -> (ps,False)

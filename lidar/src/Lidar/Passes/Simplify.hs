@@ -19,7 +19,7 @@
   (aliases that copy propagation then removes), and instantiates the type parameters. First,
   a parameter `x : V?` whose jumps all pass `some w`, and whose null test starts the join body,
   becomes `x : V`: the jumps pass `w`, and the test is its value branch (likewise for
-  `V? ⊗ KCtx`, `(some w, k)` and the null test of `x.0`). Then a jump whose arguments select an alternative of
+  `V? ⊗ World`, `(some w, k)` and the null test of `x.0`). Then a jump whose arguments select an alternative of
   a destructuring at the start of the join body (under dereferences, unrolls and projections) is replaced
   by a copy of that alternative, if it does not use its binder, with the same bindings. With
   the commuting conversions of `Anf`, this is case-of-case: in
@@ -99,7 +99,7 @@ inlineE expr
                         _ -> Join j tvs ps e1' e2')
       _ -> descendAll (const inlineE) expr
 
--- A parameter `x : V?` (or `x : V? ⊗ KCtx`) of the join point `j`, whose body starts with
+-- A parameter `x : V?` (or `x : V? ⊗ World`) of the join point `j`, whose body starts with
 -- the null test of `x` (or of `x.0`) and whose jumps all pass `some w` (or `(some w, k)`),
 -- becomes `x : V`: the jumps pass `w`, and the value branch replaces the test.
 narrowJoin :: Name -> [(Path,Mode,VType)] -> VExpr -> VExpr -> ([(Path,Mode,VType)],VExpr,VExpr)

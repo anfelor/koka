@@ -71,7 +71,7 @@ isTrivialWith unroll t
                    VCtx _ _ _   -> False
                    VCell _ _    -> False
                    VOrNull b    -> trivialV b
-                   VToken       -> False
+                   VWorld       -> False
     trivialA a = case a of
                    AUnit     -> True
                    ASum ts   -> all (trivialA . snd) ts
@@ -207,7 +207,7 @@ dropValue trivial fresh scope x t e
         VCell _ _ -> return (Drop x e)
         -- a token is left unused only on a path that diverges (`let x = unreachable in …`, after
         -- a test for null); it has no representation, and `CheckLinear` rejects it elsewhere
-        VToken -> return e
+        VWorld -> return e
         VUnit -> return e
         VRaw _ -> return e
 
@@ -241,7 +241,7 @@ valueAt vals (Path x ss)
 -- values that are not null
 
 -- `let x : V? = e₁ in is-null x of { null -> e₃; x.some -> e₂ }`, where the results of e₁ are
--- all `some`, as `let x : V = e₁' in e₂[x.some := x]`, and likewise for `x : V? ⊗ KCtx` and
+-- all `some`, as `let x : V = e₁' in e₂[x.some := x]`, and likewise for `x : V? ⊗ World` and
 -- the null test of `x.0`
 nonNull :: VExpr -> VExpr
 nonNull expr
@@ -253,7 +253,7 @@ nonNull expr
       _ -> expr
 
 -- For a body that starts with the null test of `x : V?` (or of `x.0`, under the projections of
--- `x : V? ⊗ KCtx`): the type of `x` without the `?`, and the body with the value branch in
+-- `x : V? ⊗ World`): the type of `x` without the `?`, and the body with the value branch in
 -- place of the test, where `x` (or `x.0`) is the value. The value branch must not use the
 -- tested variable other than through its binder.
 withoutNull :: Path -> VType -> VExpr -> Maybe (VType,VExpr)
@@ -268,7 +268,7 @@ withoutNull x t body
          then Just (t', fields (renamePath y x0 e))
          else Nothing
 
--- `V` for `V?`, and `V ⊗ KCtx` for `V? ⊗ KCtx`
+-- `V` for `V?`, and `V ⊗ World` for `V? ⊗ World`
 nonNullType :: VType -> Maybe VType
 nonNullType t
   = case t of
@@ -599,7 +599,7 @@ subGammas env g expr
       Let x t _ _ -> return [g, M.insert x (V t) g]
       LetGlob x y ts _ -> do t <- globType env y ts
                              return [M.insert x (V t) g]
-      Total k _ -> return [M.insert k (V VToken) g]
+      Total k _ -> return [M.insert k (V VWorld) g]
       Gen _ _ -> return [M.filter (not . tokenTy) g]
       Join _ _ ps _ _ -> return [bindAll [(x,V t) | (x,_,t) <- ps] g, g]
       JoinRec _ ds _ -> return ([bindAll [(x,V t) | (x,_,t) <- joinParams d] g | d <- ds] ++ [g])

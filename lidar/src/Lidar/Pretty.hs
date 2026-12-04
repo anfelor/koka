@@ -71,7 +71,7 @@ reserved s = null s || "(" `isPrefixOf` s || s `elem` keywords || "box@" `isPref
     keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop free"
                       ++ " if-unique if-full then else join rec and jump fn gen forall exists unreachable"
                       ++ " cast cast-ev total exceptional memoize ctx ctx-copy hole some null is-null up down lock @ @copy _"
-                      ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I KCtx NaN Infinity"
+                      ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I World NaN Infinity"
                       ++ " char ssize_t intptr_t float64 float32 int64 int32 int16 int8 uint8")
 
 -- a path with all its steps
@@ -181,7 +181,7 @@ prettyV pp t
       VCtx f a b -> pretty ("ctx" ++ (if f == Full then "+" else "")) <> angles (commaSep [prettyA pp a, prettyA pp b])
       VCell n a -> pretty ("cell" ++ show n) <> angles (prettyA pp a)
       VOrNull b -> prettyV pp b <> "?"
-      VToken    -> "KCtx"
+      VWorld    -> "World"
 
 -- a component of a sum or product with its label, unless that is the default one for its
 -- position (`tagCon`, `posField`)

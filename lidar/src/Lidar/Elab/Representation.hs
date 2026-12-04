@@ -50,7 +50,7 @@ boxrep :: VType -> VType
 boxrep t = VPtr (rep t)
 
 -- A result that may yield stays one (`boxrep(W)?`), and the token stays a token
--- (`(boxrep(V), KCtx) -> boxrep(W)? ⊗ KCtx`).
+-- (`(boxrep(V), World) -> boxrep(W)? ⊗ World`).
 boxFunA :: AType -> AType
 boxFunA a
   = case a of
@@ -115,7 +115,7 @@ shapeLeaves t
       VCtx _ _ _  -> [ABox t]
       VCell _ _   -> [ABox t]
       VOrNull _   -> [ABox t]
-      VToken      -> [ABox t]
+      VWorld      -> [ABox t]
 
 tapp :: VVal -> [AType] -> VVal
 tapp v []  = v
@@ -174,7 +174,7 @@ boxLeaf t v
       VCtx _ _ _  -> Box v
       VCell _ _   -> Box v
       VOrNull _   -> Box v
-      VToken      -> Box v
+      VWorld      -> Box v
 
 isMultiSum :: VType -> Bool
 isMultiSum (VSum ts) = length ts > 1

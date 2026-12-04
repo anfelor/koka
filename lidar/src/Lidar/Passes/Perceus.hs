@@ -434,7 +434,7 @@ percExpr pe live expr
       CastEv u t e -> fmap (CastEv u t) <$> percE pe live e
       Exceptional e -> fmap Exceptional <$> percE pe live e
       Total k e
-        -> do let pe' = bind pe [(k,V VToken)]
+        -> do let pe' = bind pe [(k,V VWorld)]
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
       CaseLit v alts def

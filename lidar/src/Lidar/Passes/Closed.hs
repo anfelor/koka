@@ -33,7 +33,7 @@
 
   Closed values cannot have effects or diverge. The pass also extracts closed calls: calls with
   closed arguments of functions that the client declares extractable (pure; an action takes
-  the effect token, which is never closed). The globals that closed values may read are also
+  the world token, which is never closed). The globals that closed values may read are also
   those the client declares extractable. A global is initialised on demand, at its first use,
   if it calls a function that is not folded or reads (outside closures) a global other than one
   of the values extracted before that are initialised when the program is loaded; its body
