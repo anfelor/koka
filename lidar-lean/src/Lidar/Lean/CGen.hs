@@ -541,6 +541,7 @@ genE cx dest expr
       AllocRu z r e -> freshCtor allocRuGamma z r e
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
+      Exceptional e -> genE cx dest e
       Total k e -> genE (bindVar cx k (V VToken)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
@@ -648,7 +649,6 @@ genE cx dest expr
                        return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body)
            return (pre ++ switch (head es) brs)
       IfWhnf{} -> fail "a lazy value"
-      IfYielding{} -> fail "an effect yield"
       IsNull{} -> fail "a nullable value"
       Unpack{} -> fail "an existential"
       CaseLit{} -> fail "a case on literals"
