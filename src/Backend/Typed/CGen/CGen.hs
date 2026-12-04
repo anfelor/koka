@@ -147,6 +147,9 @@ dropStmt ct e = maybe empty (\f -> text f <.> "(" <.> e <.> ",_ctx);") (dropFun 
 ctype :: VType -> G CT
 ctype t
   = do let ct = layout t
+       case checkLayout ct of
+         [] -> return ()
+         errs -> failG ("invalid layout of " ++ show t ++ ": " ++ unwords errs)
        mapM_ (uncurry defineStruct) (structDefs ct)
        return ct
 
@@ -223,7 +226,7 @@ genV cx val
               x <- fresh "v"
               e <- genV cx v
               let setAlt = case alts !! i of
-                             Just _ -> x <.> "._cons.c" <.> int i <+> "=" <+> e <.> ";"
+                             Just _ -> x <.> "._cons." <.> text (altMember alts i) <+> "=" <+> e <.> ";"
                              Nothing -> empty
               return (stmtExpr ([cty ct <+> x <.> ";", x <.> "._tag = kk_value_tag(" <.> int (i+1) <.> ");"]
                                 ++ [x <.> "._cons._fields[" <.> int j <.> "] = kk_box_null();" | j <- [0..scan-2]]
@@ -1024,7 +1027,7 @@ genE cx dest expr
                        do let ti = snd (ts !! i)
                           cti <- ctype ti
                           let payload = case ct of
-                                CSum alts' | Just _ <- alts' !! i -> z <.> "._cons.c" <.> int i
+                                CSum alts' | Just _ <- alts' !! i -> z <.> "._cons." <.> text (altMember alts' i)
                                 _ -> "kk_Unit"
                           body <- genE (bindVar cx x (V ti)) dest e
                           return ([i], declare (cty cti) x payload : body)
@@ -1165,7 +1168,7 @@ twoWay cx expr
               z <- genV cx v
               let tag = case ct of { CEnum _ -> z; _ -> "kk_smallint_from_integer(" <.> z <.> "._tag) - 1" }
                   payload k = case ct of
-                    CSum alts | Just _ <- alts !! k -> z <.> "._cons.c" <.> int k
+                    CSum alts | Just _ <- alts !! k -> z <.> "._cons." <.> text (altMember alts k)
                     _ -> "kk_Unit"
                   binder k w = do let tk = snd (ts !! k)
                                   ctk <- ctype tk

@@ -9,7 +9,7 @@
 -- C names, declarations and runtime operations for the shared memory layouts.
 -- Struct names are hashes of their canonical layouts so modules agree on them.
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.CGen.Layout( cName, encode, ctName, structDefs, blockName, blockDef, leafSlots
+module Backend.Typed.CGen.Layout( cName, encode, ctName, structDefs, altMember, blockName, blockDef, leafSlots
                             , needsRC, dupExpr, dropStmt, dupFun, dropFun, boxFields
                             , primBox, scalarHeapSize, shapeIsSmall, fnv
                             ) where
@@ -97,10 +97,18 @@ prodDef name fs
 sumDef :: String -> [Maybe CT] -> Int -> String
 sumDef name alts scan
   = guarded name ("typedef struct " ++ name ++ " {\n  kk_value_tag_t _tag;\n  union {\n"
-                  ++ concat ["    " ++ ctName ct ++ " c" ++ show i ++ ";\n" | (i,Just ct) <- zip [0::Int ..] alts]
+                  ++ concat ["    " ++ altType ct p ++ " c" ++ show i ++ ";\n" | (i,Just ct,p) <- zip3 [0::Int ..] alts (sumPads alts)]
                   ++ (if scan > 0 then "    kk_box_t _fields[" ++ show scan ++ "];\n" else "    int32_t _unused;\n")
                   ++ "  } _cons;\n} " ++ name ++ ";\n"
                   ++ dupDropDefs name [("x._cons._fields[" ++ show i ++ "]", CBox) | i <- [0..scan-1]])
+
+  where
+    altType ct p | p > 0 = "struct { kk_box_t _pad[" ++ show p ++ "]; " ++ ctName ct ++ " v; }"
+                 | otherwise = ctName ct
+
+-- the member of the union of a sum that holds alternative i, after its padding (`sumPads`)
+altMember :: [Maybe CT] -> Int -> String
+altMember alts i = "c" ++ show i ++ (if sumPads alts !! i > 0 then ".v" else "")
 
 -- `_dup` is always inlined, as in Koka's C backend, which dups the fields one by one:
 -- on a cold path (the shared branch of `IsUnique`) clang would otherwise call it out

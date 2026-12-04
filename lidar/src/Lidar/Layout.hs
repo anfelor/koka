@@ -8,11 +8,13 @@
 
 -- Memory representations shared by typed IR queries, validation and code generation.
 -- Products are flattened and ordered with scanned words first, then raw fields by
--- decreasing alignment. Sums have a tag and storage for their largest alternative.
+-- decreasing alignment. Sums have a tag and storage for their largest alternative; an
+-- alternative with raw fields starts after padding boxes (`sumPads`), so that its raw fields
+-- follow every scanned word of the sum.
 -- Sizes and alignment currently assume 64-bit words.
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Layout( leaves, isEnum, CT(..), EnumSize(..), enumBytes, layout, orderFields, shapeIsHeap, niche
-                           , checkLayout, scanOf, blockSize, sizeAlign, fieldOffsets
+                           , checkLayout, scanOf, sumPads, blockSize, sizeAlign, fieldOffsets
                            ) where
 
 import Data.List( foldl', sortOn )
@@ -149,6 +151,19 @@ scanOf ct
       CEnum _ -> 0
       CReuse -> 0
 
+-- The number of padding boxes in front of each alternative of a sum: the scanned words of the
+-- sum that come before the alternative's own. An alternative with raw fields needs them, so that
+-- its raw fields do not overlap a scanned word; the others leave their unused scanned words to
+-- the null fill of `Inj`. A sum that Koka accepts as a value type has no padding.
+sumPads :: [Maybe CT] -> [Int]
+sumPads alts
+  = [case alt of
+       Just a | rawOf a -> scan - scanOf a
+       _ -> 0
+    | alt <- alts]
+  where
+    scan = maximum (0 : map (maybe 0 scanOf) alts)
+
 rawOf :: CT -> Bool
 rawOf ct
   = case ct of
@@ -175,7 +190,9 @@ sizeAlign ct
       CPrim p -> let n = primSize p in (n,n)
       CProd fs -> structSize (map (sizeAlign . snd) fs)
       CSum alts -> let scan = scanOf ct - 1
-                       members = [sizeAlign a | Just a <- alts] ++ [if scan > 0 then (8*scan,8) else (4,4)]
+                       members = [padded p (sizeAlign a) | (Just a,p) <- zip alts (sumPads alts)]
+                                 ++ [if scan > 0 then (8*scan,8) else (4,4)]
+                       padded p sa = if p > 0 then structSize [(8*p,8), sa] else sa
                        union = (alignUp (maximum (map fst members)) (maximum (map snd members)), maximum (map snd members))
                    in structSize [(8,8), union]
 
@@ -222,7 +239,7 @@ checkLayout ct = prefix ++ nested
       _ -> []
     rawRanges c = case c of
       CProd fs -> [(off+i,n) | (off,f) <- fields fs, (i,n) <- rawRanges f]
-      CSum as -> [(8+i,n) | Just a <- as, (i,n) <- rawRanges a]
+      CSum as -> [(8+8*p+i,n) | (Just a,p) <- zip as (sumPads as), (i,n) <- rawRanges a]
       CBox -> []
       CUnit -> []
       _ -> [(0,fst (sizeAlign c))]

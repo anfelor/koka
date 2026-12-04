@@ -149,6 +149,9 @@ valueDecls (d,v)
       | otherwise = Just <$> namedFields lbl s
 
     sumDecls ts alts
+      | CSum cts <- ct, any (/= 0) (sumPads cts)
+      = error ("Decls.sumDecls: the value type " ++ show (tdefName d) ++ " needs padding, unlike in Koka's C backend")
+      | otherwise
       = let scan = scanOf ct - 1
             sname = kokaName (tdefName d) ++ "_s"
             cons = zip3 [1 :: Int ..] (zip ts labels) alts

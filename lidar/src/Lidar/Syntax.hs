@@ -198,6 +198,9 @@ data Side = Whnf | Delay
 -- - Types are equal up to renaming of bound variables and β-reduction.
 -- - A type is *trivial* if it contains no pointers (`Passes.Common.trivialTy`): `𝟙`, raw
 --   types, and sums, products, existentials and named types of trivial types.
+-- - Any `⊕ᵢ Vᵢ` has a valid layout (`Layout.sumPads`): a tag, then each alternative after
+--   padding boxes that keep its raw fields behind the scanned words of every alternative. A sum
+--   that Koka accepts as a value type needs no padding and has Koka's layout.
 -- - `|V|` is the size of the heap block of a `Box V` (`Layout.blockSize`); unit has a block
 --   with just a header. Fields are laid out in memory order, whatever the order of a product.
 --   Heap blocks never contain credits or cells.
