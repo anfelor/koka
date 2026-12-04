@@ -40,7 +40,7 @@ import Lidar.Elab.Representation
 import Backend.Typed.Elab.Monad
 import Backend.Typed.Elab.Coerce
 import Backend.Typed.Elab.Lazy( whnfTests )
-import Backend.Typed.Elab.Common( isValue, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, impossibleMessage, nameYieldingNonFinal, isJoinName )
+import Backend.Typed.Elab.Common( isValue, isConExpr, identityCast, isPrim, linearContexts, isLinearContextPrim, testsYield, nameUnreachable, impossibleMessage, nameYieldingNonFinal, isJoinName )
 import Lidar.Pretty( ppr )
 
 -- programs
@@ -55,7 +55,7 @@ elabProgram nt ffi imports core
         env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty VUnit M.empty exts False
         run (sigs,ds,errs,notes) def
           = let label msg = show (C.defName def) ++ ": " ++ msg
-            in case runE (elabDef (inlineOf def) def) env0{ envTrusted = C.defName def `elem` trustedNulls } (St 0 sigs [] Nothing False) of
+            in case runE (elabDef (inlineOf def) def) env0 (St 0 sigs [] Nothing False) of
                  Right ((d,sig),st) -> (M.insert (C.defName def) sig (stSigs st), ds ++ [d], errs, notes ++ map label (stNotes st))
                  Left err -> (sigs, ds, errs ++ [label err], notes)
         (sigs,ds,errs,notes) = foldl run (M.empty,[],tdefErrs,[]) defs
@@ -72,12 +72,6 @@ elabInline inl
       Syntax.InlineNever  -> InlineNever
       Syntax.InlineAlways -> InlineAlways
       Syntax.InlineAuto   -> InlineAuto
-
--- The definitions that use a dummy as a value: `protect-prompt` puts its result `res`, which
--- is a dummy after `yield-capture` cleared the flag of a final yield, into `Finalize(res)` to
--- run the finalizers (see "What stays trusted" in `Plan/ORNULL-KCTX-PLAN.md`).
-trustedNulls :: [Name]
-trustedNulls = [hndName "protect-prompt"]
 
 hndName :: String -> Name
 hndName s = qualify nameCoreHnd (newName s)
@@ -352,7 +346,7 @@ yieldTest expr
 -- if yielding() …`), and is elaborated where it occurs (`yieldTest`).
 -- The body is elaborated by `tl`, as are both branches of the test.
 elabLet :: (C.Expr -> E VExpr) -> C.Def -> C.Expr -> E VExpr
-elabLet tl def body
+elabLet tl0 def body
   = do en <- env
        let x = C.defName def
        -- `memoize-target(x, size, scan-size)` only informs Koka's C backend
@@ -379,8 +373,17 @@ elabLet tl def body
                    _ -> do (k,t') <- bindExpr (rootOf x) t (C.defExpr def)
                            k <$> withTypedLocals [(x,t')] (tl body)
   where
-    isMemoizeTarget (C.App f _) = isPrim nameLazyMemoizeTarget f
-    isMemoizeTarget _ = False
+    -- After `yield-capture` cleared the flag of a final yield, `protect-prompt` puts its result
+    -- `res`, the dummy, into `Finalize(res)` to run the finalizers: there a `?` is removed
+    -- without a test (`envTrusted`). Koka inlines `yield-capture` as `YieldContext(yield-capture-prim())`.
+    tl | capturesYield (C.defExpr def) = local (\en -> en{ envTrusted = True }) . tl0
+       | otherwise = tl0
+    capturesYield e = case e of
+                        C.App f [arg] | isConExpr f -> capturesYield arg
+                        _ -> any (\g -> isCall (hndName g) e) ["yield-capture", "yield-capture-prim"]
+    isCall g (C.App f _) = isPrim g f
+    isCall _ _ = False
+    isMemoizeTarget = isCall nameLazyMemoizeTarget
     fieldAlias en (C.Var (TName y _) _) = M.member y (envFields en)
     fieldAlias _ _ = False
     ownField en (C.Var (TName y _) _) = (,) <$> M.lookup y (envFields en) <*> M.lookup y (envBinders en)
@@ -535,15 +538,16 @@ usesToken en expr
                  _ -> False
 
 -- A type abstraction over an expression that is not a value. Its result may be the dummy of a
--- yield (`tlam-yield1`), which has no type `(∀ā. A)*?`: it is passed on by a cast (`envTrusted`).
+-- yield (`tlam-yield1`), which has no type `(∀ā. A)*?`: its `?` is removed without a test
+-- (`[cast-ev]`).
 elabGen :: [TVar] -> C.Expr -> Type -> E VExpr
 elabGen tvs e tp
   = do target <- vt tp
        case target of
          VPtr (AForall tvs' a)
            -> do let a' = inst tvs (map AVar tvs') a
-                 body <- withTVars tvs' (tokenIn Nothing (local (\en -> en{ envTrusted = True }) (elabExprAt (VPtr a') e)))
-                 return (Gen tvs' body)
+                 body <- withTVars tvs' (tokenIn Nothing (elabExprAt (VOrNull (VPtr a')) e))
+                 return (Gen tvs' (CastEv (VOrNull (VPtr a')) (VPtr a') body))
          _ -> failE ("type abstraction at the monomorphic type " ++ ppr target)
 
 isConApp :: C.Expr -> Bool

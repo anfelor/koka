@@ -12,7 +12,7 @@ module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded,
 import qualified Data.Map as M
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, yieldedWith )
+import Lidar.Build( K, compose, castTo, yieldedWith )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -39,7 +39,7 @@ genPtr _ v = return (id, v)
 
 -- A value is injected into `W?` by `[some]`. A value `V?` (a result that Koka does not test)
 -- is used as a `V` after a test for null (`extractNull`), and as a `W?` by a test that maps
--- its V. A function used where its results may yield (`addsNull`) is cast (`[cast-ev]`), not
+-- its V. A function used where its results may yield (`addsNull`) is cast (`[let-cast]`), not
 -- eta-expanded: it does not yield, so the tests of its callers take the non-yielding branch.
 coerce :: VType -> VType -> VVal -> E (K,VVal)
 coerce from to v
@@ -143,7 +143,7 @@ unboxLeaf t j y
   | otherwise = unboxAV t y
 
 -- whether two types differ only in their `?`s and tokens, but not in a token at the top, so
--- that `[cast-ev]` relates them
+-- that a cast (`castV`, `castE`) or a trusted removal of a `?` (`checked`) relates them
 castable :: VType -> VType -> Bool
 castable from to = alphaEq (eraseEv from) (eraseEv to) && holdsToken from == holdsToken to
 
@@ -168,15 +168,15 @@ addsNull from to
     addsA _ _ = False
 
 -- The V of `v : V?`, which is not null as Koka does not test it: `let x : V = is-null v of
--- { null -> unreachable; y -> ret y }`. In the definitions that pass on a dummy where Koka
--- expects a value (`envTrusted`), it is cast instead.
+-- { null -> unreachable; y -> ret y }`. Where Koka passes on a dummy as a value (`envTrusted`),
+-- the `?` is removed without a test (`[cast-ev]`).
 extractNull :: VType -> VVal -> E (K,VVal)
 extractNull f v
   = do trusted <- asks envTrusted
-       if trusted then castV (orNull f) f v
-         else do x <- fresh "x"
-                 y <- fresh "y"
-                 return (Let x f (IsNull v (Unreachable Nothing f) (y, Ret (Var y))), Var x)
+       x <- fresh "x"
+       y <- fresh "y"
+       let body = if trusted then CastEv (orNull f) f (Ret v) else IsNull v (Unreachable Nothing f) (y, Ret (Var y))
+       return (Let x f body, Var x)
 
 -- `v : V?` at `W?`: the null is the null of W, and the V is coerced to W
 mapNull :: VType -> VType -> VVal -> E (K,VVal)
@@ -186,18 +186,34 @@ mapNull f t v
        (k,w) <- coerce f t (Var y)
        return (Let x (orNull t) (IsNull v (Ret (Null t)) (y, k (Ret (Some w)))), Var x)
 
--- `v` at the type `to` (`[cast-ev]`)
+-- `v : from` at the type `to`, which differs from `from` in the types under pointers and in
+-- `?`s that it adds or keeps (`Build.castTo`): a pointer by `[let-cast]`
 castV :: VType -> VType -> VVal -> E (K,VVal)
 castV from to v
+  | VPtr _ <- from, VPtr b <- to
+  = do y <- case v of
+              Var z -> return (child z SCast)
+              _ -> fresh "c"
+       return (LetCast v b y, Var y)
+  | otherwise
   = do x <- fresh "c"
-       return (Let x to (CastEv from to (Ret v)), Var x)
+       e <- castE from to (Ret v)
+       return (Let x to e, Var x)
+
+-- `e : from` at the type `to` (`castV`)
+castE :: VType -> VType -> VExpr -> E VExpr
+castE from to e
+  = do r <- fresh "c"
+       case castTo from to r (Just . Ret) of
+         Just body -> return (Let r from e body)
+         Nothing -> failE ("cannot cast " ++ ppr from ++ " to " ++ ppr to)
 
 -- The value `v` of a generic type instantiated at `from`, at its Koka instance `to`. The IR
 -- has no effects, so the `?`s and tokens of `from` follow the effect variables of the generic type, while
 -- `to` follows their instances. Where these differ only in `?`s and tokens (an effect variable
 -- instantiated at a total effect), a function value is wrapped (`wrapped`), whose results are
 -- tested for null, and a value that holds functions under a type constructor, as in
--- `list<(int, World) -> int? ⊗ World>` at `list<(int) -> int>`, is cast (`[cast-ev]`): this
+-- `list<(int, World) -> int? ⊗ World>` at `list<(int) -> int>`, is cast (`castV`): this
 -- trusts Koka's typing. A `V?` at a `V` is tested for null (`extractNull`).
 coerceInst :: VType -> VType -> VVal -> E (K,VVal)
 coerceInst from to v
@@ -230,7 +246,7 @@ isNull t = case t of
 -- (`std/core/hnd`, and its `local-var` and `finally` where they are inlined: there the result
 -- may be a dummy, which elaboration passes on at `V?` to `prompt-local-var` or
 -- `finally-prompt`). A result that differs from `to` only in `?`s and tokens is then cast
--- (`[cast-ev]`), except that its `?` at the top is removed by a test for null (`checked`),
+-- (`castE`), except that its `?` at the top is removed by a test for null (`checked`),
 -- added by `[some]`, and a function value is wrapped (`wrapped`). A coercion (such as an unboxing) would inspect a dummy, so it is tested,
 -- and the yielding branch passes on a dummy of the type `to` (cast from `to?`), as Koka does.
 --
@@ -257,7 +273,7 @@ coerceResult always from to e
   | castable from to && yields from && not (yields to)
   = checked from to e
   | castable from to && (yields from || not (yields to)) && not (wrapped from to)
-  = return (CastEv from to e)
+  = castE from to e
   | otherwise
   = coerceTo from to e Ret
 
@@ -318,17 +334,24 @@ yieldingCase k m3 m2
                  (Proj (Var p) 0 b (Proj (Var p) 1 k' (CaseV (Var b) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))))
 
 -- `e : U?` or `U? ⊗ World`, which Koka does not test, at `to`: its U is extracted by a test for
--- null, which fails only if Koka's typing is wrong (cast instead where `envTrusted`)
+-- null, which fails only if Koka's typing is wrong. Where Koka passes on a dummy as a value
+-- (`envTrusted`), the `?` is removed without a test (`[cast-ev]`).
 checked :: VType -> VType -> VExpr -> E VExpr
 checked from to e
   = do trusted <- asks envTrusted
-       if trusted then return (CastEv from to e) else checkedNull from to e
+       if trusted then coerceExpr from' to (CastEv from from' e) else checkedNull from to e
+  where
+    from' = notNull from
+
+-- the type `U` or `U ⊗ World` of a result `U?` or `U? ⊗ World`
+notNull :: VType -> VType
+notNull from = maybe (unNull from) (withToken . unNull) (unToken from)
 
 checkedNull :: VType -> VType -> VExpr -> E VExpr
 checkedNull from to e
   = do r <- fresh "r"
        y <- fresh "y"
-       let from' = maybe (unNull from) (withToken . unNull) (unToken from)
+       let from' = notNull from
        body <- case unToken from of
                  Just _ -> do r0 <- fresh "r"
                               k <- fresh "k"

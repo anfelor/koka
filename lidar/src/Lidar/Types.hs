@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, prodV, prodFields
-                          , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, orNull, unNull, underNull
+                          , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
                           ) where
@@ -433,9 +433,18 @@ yields t
       VOrNull _ -> True
       _ -> False
 
+-- the types `A*?` and `A*` of a `[cast-ev]`, also as the results `A*? ⊗ World` and `A* ⊗ World`
+-- of a token-threaded function
+castEvTypes :: VType -> VType -> Bool
+castEvTypes u t
+  = case (u,t) of
+      (VOrNull p@(VPtr _), VPtr _) -> alphaEq p t
+      _ | Just u0 <- unToken u, Just t0 <- unToken t -> castEvTypes u0 t0
+      _ -> False
+
 -- `|V|`: the type without any `?` or token (a token is 𝟙, and a token field of a product
 -- or a token parameter of a function is left out), also under boxes, type arguments and
--- function types (`[cast-ev]`)
+-- function types
 eraseEv :: VType -> VType
 eraseEv t
   = case t of

@@ -94,8 +94,8 @@
     values are garbage. Otherwise V is *full*: every bit pattern is a valid V, and `[is-null]`
     takes the value branch. `?` is an unboxed type former only: a type variable never stands
     for a `V?`, a heap block never contains one (`Types.wellNull`), and `V??` is `V?`. V
-    contains no credits, cells or tokens. There is no subtyping: W becomes `W?` by `[some]`,
-    `[cast-ev]` or eta-expansion, and `[is-null]` extracts a W from a `W?`.
+    contains no credits, cells or tokens. There is no subtyping: W becomes `W?` by `[some]`
+    or eta-expansion, and `[is-null]` extracts a W from a `W?`.
 
   The world token
 
@@ -117,10 +117,10 @@
     instance, a handler, a local variable), it uses `[total]`. The flag is part of the state of
     the world: it is read by the external `yielding`, which takes and returns the token, and a
     `case` on its result is an ordinary branch. So a missing or misplaced flag test is a
-    semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]` that
-    removes a `?`). A result that may be the dummy has a `?` at the top of its type (beside the
-    token, `Types.yields`). Passes know nothing about the flag. Elaboration tests a result
-    that may be the dummy where it binds it, as
+    semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]`, which
+    removes the `?` of a pointer, and `[let-cast]`). A result that may be the dummy has a `?`
+    at the top of its type (beside the token, `Types.yields`). Passes know nothing about the
+    flag. Elaboration tests a result that may be the dummy where it binds it, as
 
       let r = e₁ in let r₀ = r.0 in let k = r.1 in
       let p : bool ⊗ World = yielding(k) in let b = p.0 in let k' = p.1 in
@@ -707,25 +707,18 @@ data VExpr
   -- including credits and cells. Code generation aborts, with the message s if there is one.
   | Unreachable (Maybe String) VType
 
-  --   Γ | ∅ ⊢ e : U    |U| = |V|
-  --  ────────────────────────────────── [cast-ev]
+  --   Γ | ∅ ⊢ e : U    (U, V) is (A*?, A*) or (A*? ⊗ World, A* ⊗ World)
+  --  ─────────────────────────────────────────────────────────────────── [cast-ev]
   --   Γ | J ⊢ cast-ev[U, V] e : V
   --
-  -- Adds or removes `?`s and tokens in the type of e (`|·|` erases them, `Types.eraseEv`),
-  -- but no token at the top of it (`[total]` makes and drops tokens). A no-op at run time, and
-  -- unchecked, as the IR has no effects: elaboration emits it where Koka knows that the result
-  -- is not a dummy. Only removing a `?` is trusted with memory safety (and skips a flag test
-  -- where it removes the `?` of a result); removing a token under a function arrow (a
-  -- token-threaded function used at a total instance) only forgets the order of effects. It
-  -- is an expression, like `[gen]`, so that a
-  -- result is cast where it is returned; a value is cast as `cast-ev[U, V] ret v`. The
-  -- annotation U is the type of e, which does not follow from e (as the type of a `let`
-  -- binder). The result is owned. Examples are an effect variable instantiated at a total
-  -- effect, and the result of a call that Koka does not test (a total call, a call in
-  -- `std/core/hnd`, which tests the flag itself, or a call under `unsafe-total`). It also lets a
-  -- function that never yields be used as one that may. In `std/core/hnd`, a dummy may pass at
-  -- a type variable, where it is only passed on, duplicated or dropped. `[some]`, not
-  -- `cast-ev`, injects a value into `?` at the top of a type.
+  -- Removes the `?` of a pointer without a test: a no-op at run time, and a known hole in the
+  -- typing. Elaboration emits it only where Koka passes the dummy of a yield on as a value
+  -- (whose pointer is the shared `box-any`): in `std/core/hnd`'s `protect-prompt`, for the result
+  -- of `yield-to-final` where Koka types it as total, and for the result of a type abstraction
+  -- over an expression that may yield (`tlam-yield1`). There the dummy is only passed on,
+  -- duplicated or dropped. Everywhere else a `?` is removed by `[is-null]`. It is an expression,
+  -- like `[gen]`; the annotation U is the type of e, which does not follow from e (as the type
+  -- of a `let` binder). The result is owned.
   | CastEv VType VType VExpr
 
   --   Γ contains no World    Γ, k : World | ∅ ⊢ e : W ⊗ World
@@ -811,11 +804,14 @@ data VExpr
   --   Γ₁, Γ₂ ⊢ let cast[B] x = v in e : W
   --
   -- A pointer cast, for front ends whose typing the IR cannot express (such as Lean's two types
-  -- of an object with computed fields). It is unchecked: nothing relates A to B, so a
-  -- destructuring of x must not move above the test that justifies the cast. For a variable
-  -- scrutinee z, the binder is z.cast, an alias of z (its pointer at another type), which is
-  -- owned and unique where z is. Unlike the binders of other destructurings, it has a pointer
-  -- type, so it is a value. A cast of z while z.cast is in scope casts z.cast (`Paths`).
+  -- of an object with computed fields, or Koka's effect variables, which leave `?`s and tokens
+  -- under a pointer to the instance: a function that never yields used as one that may, or one
+  -- whose effect variable is instantiated at a total effect, `Build.castTo`). It is unchecked:
+  -- nothing relates A to B, so a destructuring of x must not move above the test that
+  -- justifies the cast. For a variable scrutinee z, the binder is z.cast, an alias of z (its
+  -- pointer at another type), which is owned and unique where z is. Unlike the binders of
+  -- other destructurings, it has a pointer type, so it is a value. A cast of z while z.cast is
+  -- in scope casts z.cast (`Paths`).
   | LetCast VVal AType Path VExpr
 
   --   data T⟨ā⟩ := A ∈ Σ    Γ₁ ⊢ v :^ T⟨B̄⟩    Γ₂, x :^ A[B̄/ā] ⊢ e : W

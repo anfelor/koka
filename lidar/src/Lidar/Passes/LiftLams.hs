@@ -23,10 +23,10 @@
 
   A call through a variable bound to a known function, `let x = ret h[B̄]`, is a direct call
   `h[B̄](v̄)`, so that an adapter calling x captures nothing and is lifted too. This includes a
-  function that is lifted here, and one that elaboration casts: through `let x = cast-ev[U, V]
-  ret h[B̄]`, the call is the call of h at U, cast to V (`Build.castRet`); a token that V adds
-  as the last parameter is not passed but paired with the result. The binding goes away if x
-  has no other use.
+  function that is lifted here, and one that elaboration casts: through `let cast[B] x = h[B̄]`,
+  the call is the call of h at its type U, whose result is cast to that of B (`Build.castTo`);
+  a token that B adds as the last parameter is not passed but paired with the result. The
+  binding goes away if x has no other use.
 
   A lifted function has the annotation of the function it comes from, without allocations:
   `fip(n)` becomes `fip` and `fbip(n)` becomes `fbip`, as `CheckFip` requires of the
@@ -41,8 +41,8 @@ import Data.List( nub )
 import Data.Maybe( fromMaybe )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
-import Lidar.Build( castRet )
-import Lidar.Types( alphaEq, forallA, tokenParam, withToken )
+import Lidar.Build( castTo )
+import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken )
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, fvA, fvE, usedIn )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, tvarsA )
 
@@ -80,6 +80,12 @@ liftDef sigs def
                     Just h -> do e2' <- liftE =<< directCalls x h e2
                                  return (if usedIn x (fvE e2') then Let x t e1' e2' else e2')
                     Nothing -> Let x t e1' <$> liftE e2
+          LetCast v b x e
+            -> do v' <- liftV v
+                  case funVal v' of
+                    Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,VPtr b))) e
+                                         return (if usedIn x (fvE e') then LetCast v' b x e' else e')
+                    Nothing -> LetCast v' b x <$> liftE e
           _ -> descendE pure liftV (const liftE) expr
 
     liftV val
@@ -131,20 +137,23 @@ liftDef sigs def
     fresh :: State (Int,[Def],NameSupply) Path
     fresh = state (\(n,ds,ns) -> let (r,ns') = freshPathFrom "direct" ns in (r,(n,ds,ns')))
 
--- a known function `h[B̄]`, with the types `U` and `V` of a `[cast-ev]` from `h[B̄]`
+-- a known function `h[B̄]`, with its type `U` and the type `V` of a `[let-cast]` of it
 data Known = Known Name [AType] (Maybe (VType,VType))
 
 knownFun :: VExpr -> Maybe Known
 knownFun e
   = case e of
-      Ret v -> (\(h,tys) -> Known h tys Nothing) <$> funVal v
-      CastEv u t (Ret v) -> (\(h,tys) -> Known h tys (Just (u,t))) <$> funVal v
+      Ret v -> (\(h,tys,_) -> Known h tys Nothing) <$> funVal v
       _ -> Nothing
-  where
-    funVal v = case v of
-                 Ptr _ (Fun h) -> Just (h,[])
-                 TyApp (Ptr _ (Fun h)) tys -> Just (h,tys)
-                 _ -> Nothing
+
+-- a function value `h[B̄]`, with its type
+funVal :: VVal -> Maybe (Name,[AType],VType)
+funVal v
+  = case v of
+      Ptr a (Fun h) -> Just (h,[],VPtr a)
+      TyApp (Ptr (AForall tvs a) (Fun h)) tys -> Just (h,tys,VPtr (inst tvs tys a))
+      TyApp (Ptr a (Fun h)) [] -> Just (h,[],VPtr a)
+      _ -> Nothing
 
 -- The direct call of a known function with the arguments of a call of its closure, with `res`
 -- for its result if it is cast. Only the token and the result may differ in a cast.
@@ -158,7 +167,8 @@ callAt (Known h tys cast) vs res
         , and (zipWith (\(_,p) (_,q) -> alphaEq p q) ps' qs')
         -> let call = Call h tys (if tokU then vs else take (length ps') vs)
            in case drop (length ps') vs of
-                [k] | not tokU -> Let res r call <$> castRet (withToken r) w (Tuple [Var res,k])
+                [k] | not tokU -> do w0 <- unToken w
+                                     Let res r call <$> castTo r w0 res (\v -> Just (Ret (Tuple [v,k])))
                 _ | alphaEq r w -> Just call
-                  | otherwise -> Let res r call <$> castRet r w (Var res)
+                  | otherwise -> Let res r call <$> castTo r w res (Just . Ret)
       Just _ -> Nothing

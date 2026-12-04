@@ -192,8 +192,7 @@ inferExpr env g js expr
       CastEv u t e -> do checkTy (V u)
                          checkTy (V t)
                          checkE env g noJoins e u
-                         unless (alphaEq (eraseEv u) (eraseEv t)) (Left ("cast-ev of an expression of type " ++ ppr u ++ " to " ++ ppr t))
-                         unless (holdsToken u == holdsToken t) (Left ("cast-ev that makes or drops a token: " ++ ppr u ++ " to " ++ ppr t))
+                         unless (castEvTypes u t) (Left ("cast-ev of an expression of type " ++ ppr u ++ " to " ++ ppr t))
                          return t
       Total k e -> do case [x | (x,t) <- M.toList g, tokenTy t] of
                         x : _ -> Left ("total region where the token " ++ show x ++ " is in scope")

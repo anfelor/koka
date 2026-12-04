@@ -165,6 +165,8 @@ inlineApply expr
                   -> Let x t body' e
                 Let x t (CastEv u s call) e | S.notMember f (fvE e), Just body' <- apply call
                   -> Let x t (CastEv u s body') e
+                Let x t (Let r u call cast) e | S.notMember f (fvE e), S.notMember f (fvE cast), Just body' <- apply call
+                  -> Let x t (Let r u body' cast) e
                 _ | Just body' <- apply rest -> body'
                 _ -> expr
       _ -> expr
