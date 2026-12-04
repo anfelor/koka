@@ -43,19 +43,6 @@ castRet u w v
       (Just u0, Tuple [v0,k]) -> castRet (withToken (orNull u0)) w (Tuple [Some v0,k])
       _ -> Nothing
 
--- the dummy of a yield, as `yieldedWith` builds it
-isYielded :: VExpr -> Bool
-isYielded e
-  = case e of
-      Ret v -> dummy v
-      CastEv _ _ (Ret v) -> dummy v
-      _ -> False
-  where
-    dummy v = case v of
-                Null _ -> True
-                Tuple [Null _, _] -> True
-                _ -> False
-
 -- the product of values (`Types.prodV`)
 prodVal :: [VVal] -> VVal
 prodVal []  = UnitV

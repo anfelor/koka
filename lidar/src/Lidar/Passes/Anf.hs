@@ -10,9 +10,8 @@
 {- A-normal form (after `Contify`).
 
   Nested lets are reassociated. Roots are unique throughout a definition, so moving a let
-  out of its bound computation cannot capture a variable in its continuation. A test for a
-  yield keeps its shape (see `Yields`): a let is not moved into or out of the bound
-  computation of a result that may yield.
+  out of its bound computation cannot capture a variable in its continuation. A let is not
+  moved into or out of the bound computation of a result that may yield.
 
   A let whose bound computation has several tail positions becomes a join point for its
   continuation (a commuting conversion, as in case-of-case):

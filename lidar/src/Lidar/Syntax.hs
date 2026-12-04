@@ -96,8 +96,10 @@
     semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]` that
     removes a `?`). There is no subtyping: elaboration converts between W and `W?` with
     `[some]`, `[cast-ev]` or by eta-expansion. A result that may be the dummy has a `?` at the
-    top of its type (beside the token, `Types.yields`); such a result is tested, or cast, where
-    elaboration binds it.
+    top of its type (beside the token, `Types.yields`). Passes know nothing about the flag:
+    `[if-yielding]` is an opaque branch on the token, which they may move code into like any
+    branch, but never add, remove or decide. Elaboration tests, or casts, a result that may
+    be the dummy where it binds it; that is its own discipline, and no pass relies on it.
 
   Nullable values
 
@@ -856,7 +858,8 @@ data VExpr
   --
   -- Koka's monadic bind (`if yielding() then e₃ else e₂`): tests the yield flag, which is part
   -- of the state that the token stands for, so the test consumes the token and gives a new
-  -- one in each branch. A pass can neither drop the test nor move it past an effectful call.
+  -- one in each branch. To passes the test is an opaque branch: they can neither drop,
+  -- add nor decide it, nor move it past an effectful call.
   -- The binders are roots, and no cell is live in e₂ or e₃. Elaboration tests the result
   -- `r : W? ⊗ KCtx` of a call as
   --

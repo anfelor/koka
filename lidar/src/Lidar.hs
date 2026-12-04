@@ -64,7 +64,6 @@ import Lidar.Passes.Simplify( simplifyProgram )
 import Lidar.Passes.SinkJoins( sinkJoinsProgram )
 import Lidar.Passes.TailRec( tailRecProgram )
 import Lidar.Passes.UniqueJoins( uniqueJoinsProgram )
-import Lidar.Passes.Yields( yieldsProgram )
 
 -- what the client tells the passes about the program
 data Options = Options
@@ -106,7 +105,6 @@ pipeline opts
     , Pass "contify" contifyProgram
     , Pass "anf" anfProgram
     , Pass "simplify" simplifyProgram
-    , purePass "yields" yieldsProgram
     , purePass "liftlams" liftLamsProgram
     , Require "linear" checkLinear
     , Pass "perceus" perceusProgram
