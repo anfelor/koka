@@ -44,9 +44,9 @@ typedCFromCore buildType sourceDir enableReuse checkAll newtypes imports core
 
     cenv    = CEnv (toLidar modName) (map (toLidar . C.coreProgName) imports) assumeUnreachable
 
-    -- Optimized builds assume that `unreachable` is not reached (Koka's `impossible` is for
-    -- debugging, which runs without optimization).
-    assumeUnreachable = buildType > Debug
+    -- Release builds (`-O1` and up without `--debug`) assume that `unreachable` is not
+    -- reached; the other builds keep the abort of Koka's `impossible`.
+    assumeUnreachable = buildType == Release
 
 -- the entry point of a typed program (`CGen.cgenMain`)
 cgenMain :: String -> Int -> Name -> Name -> String
