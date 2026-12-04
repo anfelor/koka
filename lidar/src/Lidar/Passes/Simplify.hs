@@ -14,9 +14,9 @@
   Roots are unique throughout a definition. Substitution renames descendant paths
   and descriptions too, and reuses destructured children already in scope.
 
-  Before that, join points with at most one jump are inlined: the jump becomes a binding
-  of the parameters to the arguments (aliases that copy propagation then removes), and
-  instantiates the type parameters. First, a jump whose arguments select an alternative of
+  Before that, join points with at most one jump, or whose body only returns a value without
+  lambdas, are inlined: each jump becomes a binding of the parameters to the arguments
+  (aliases that copy propagation then removes), and instantiates the type parameters. First, a jump whose arguments select an alternative of
   a destructuring at the start of the join body (under dereferences and unrolls) is replaced
   by a copy of that alternative, if it does not use its binder, with the same bindings. With
   the commuting conversions of `Anf`, this is case-of-case: in
@@ -41,12 +41,15 @@
   dummy may pass with the flag clear (the result of a final yield's continuation, or of a
   closure at a type variable), and only a used value needs the test. Inlining leaves such cases, mostly on constructors without
   fields. The bindings of values, pointers, rolls and globals that are then unused are removed.
+  A let that only returns its binder is its bound expression, `let x = e in ret x` ~> `e`, so
+  that a call there is in tail position (for `TailRec`): Lean's IR binds every call.
 -}
 module Lidar.Passes.Simplify( simplifyProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad.State( State, evalState, state )
+import Data.Functor.Const( Const(..) )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, usedIn, within )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, perBody, project, renamePath, substJump, substJumpM, substName, substStep, substTypesE, valueAt )
@@ -74,15 +77,24 @@ inlineE expr
               let bindArgs body ts vs = let sub = M.fromList (zip tvs ts)
                                         in foldr (\((x,_,t),v) e -> Let x (subst sub t) (Ret v) e) (substTypesE sub body) (zip ps vs)
                   known :: [AType] -> [VVal] -> State NameSupply VExpr
+                  clone = cloneE (root <$> state (freshNameFrom "known"))
                   known ts vs = case selected (M.fromList (zip [x | (x,_,_) <- ps] vs)) e1' of
-                                   Just alt -> cloneE (root <$> state (freshNameFrom "known")) (bindArgs alt ts vs)
-                                   Nothing -> return (Jump j ts vs)
+                                   Just alt -> clone (bindArgs alt ts vs)
+                                   Nothing | returns e1' -> clone (bindArgs e1' ts vs)
+                                           | otherwise -> return (Jump j ts vs)
               e2' <- substJumpM j known =<< inlineE e2
               return (case length (jumpArgs j e2') of
                         0 -> e2'
                         1 -> substJump j (bindArgs e1') e2'
                         _ -> Join j tvs ps e1' e2')
       _ -> descendAll (const inlineE) expr
+
+-- whether a join body only returns a value, which costs no more than a jump when inlined
+returns :: VExpr -> Bool
+returns expr
+  = case expr of
+      Ret v -> null (getConst (lamsV (\_ _ _ -> Const [()]) v))
+      _ -> False
 
 -- The alternative of a destructuring (under dereferences and unrolls) that the known values
 -- select, if it does not use its binder.
@@ -192,7 +204,9 @@ knownE known expr
                           Ret v -> M.insert x v (shadow [x] known)
                           _     -> shadow [x] known
                r2@(e2',fv2) = knownE known' e2
-           in if isRet e1' && not (usedIn x fv2) then r2 else rebuilt [fv1,fv2] (Let x t e1' e2')
+           in if isRet e1' && not (usedIn x fv2) then r2
+              else if e2' == Ret (Var x) then (e1',fv1)
+              else rebuilt [fv1,fv2] (Let x t e1' e2')
       Deref v x e -> keepIfUsed x (Deref v x) [] (knownE (shadow [x] known) e)
       LetCast v b x e -> keepIfUsed x (LetCast v b x) [] (knownE (shadow [x] known) e)
       LetGlob x g ts e -> keepIfUsed x (LetGlob x g ts) [] (knownE (shadow [x] known) e)

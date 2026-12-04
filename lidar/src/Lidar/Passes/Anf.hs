@@ -27,8 +27,8 @@
   x may be the dummy of a yield.
 
   This runs after `Contify`, as converting the calls of a closure in the tail positions
-  would prevent its contification. `Simplify` then inlines the joins with a single jump, and
-  replaces the jumps with a known argument by the alternative of the join body.
+  would prevent its contification. `Simplify` then inlines the joins with a single jump or a
+  body that only returns a value (as for `let x = case ... in ret x`), and replaces the jumps with a known argument by the alternative of the join body.
 -}
 module Lidar.Passes.Anf( anfProgram ) where
 
