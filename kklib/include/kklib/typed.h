@@ -21,6 +21,8 @@
 #define kt_unreachable() do { kk_fatal_error(EFAULT,"typed backend: unreachable in %s (line %d)",__func__,__LINE__); abort(); } while(0)
 // as `kk_abort` (`std/core/debug/unsafe-abort`) with a static message
 #define kt_unreachable_msg(msg) do { kk_fatal_error(EINVAL,"%s\n",msg); abort(); } while(0)
+// reaching it is undefined (in optimized builds, `Lidar.Passes.Unreachable`)
+#define kt_assume_unreachable() __builtin_unreachable()
 static inline kk_block_t* kt_box_as_ptr(kk_box_t b, kk_context_t* ctx) {
   return kk_datatype_as_ptr(kk_datatype_unbox(b),ctx);
 }

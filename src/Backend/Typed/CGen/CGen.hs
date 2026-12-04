@@ -45,6 +45,7 @@ import Backend.Typed.CGen.ReuseSlots( keptLeaves )
 
 data CEnv = CEnv{ ceModName   :: Name
                 , ceImports   :: [Name]       -- all imported modules (their headers, initialization and termination)
+                , ceAssumeUnreachable :: Bool -- `unreachable` is an assumption (`optAssumeUnreachable`)
                 }
 
 -- generation monad
@@ -851,6 +852,7 @@ genE cx dest expr
                           _ -> cx
               s2 <- genE (bindVar cx' x (V t)) dest e2
               return (s1 ++ s2)
+      Unreachable _ _ | ceAssumeUnreachable (cxCEnv cx) -> return ["kt_assume_unreachable();"]
       Unreachable Nothing _ -> return ["kt_unreachable();"]
       Unreachable (Just msg) _ -> return ["kt_unreachable_msg(" <.> text (fst (cstring msg)) <.> ");"]
       Drop x e

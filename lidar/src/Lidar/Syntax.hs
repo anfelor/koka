@@ -704,7 +704,8 @@ data VExpr
   --   Γ | J ⊢ unreachable s? : W
   --
   -- An impossible alternative, such as the thunks of a forced value. Γ may hold anything,
-  -- including credits and cells. Code generation aborts, with the message s if there is one.
+  -- including credits and cells. Code generation aborts, with the message s if there is one,
+  -- unless the client assumes that it is not reached (`optAssumeUnreachable`).
   | Unreachable (Maybe String) VType
 
   --   Γ | ∅ ⊢ e : U    (U, V) is (A*?, A*) or (A*? ⊗ World, A* ⊗ World)

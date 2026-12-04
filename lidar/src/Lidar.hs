@@ -64,6 +64,7 @@ import Lidar.Passes.Simplify( simplifyProgram )
 import Lidar.Passes.SinkJoins( sinkJoinsProgram )
 import Lidar.Passes.TailRec( tailRecProgram )
 import Lidar.Passes.UniqueJoins( uniqueJoinsProgram )
+import Lidar.Passes.Unreachable( unreachableProgram )
 
 -- what the client tells the passes about the program
 data Options = Options
@@ -76,6 +77,10 @@ data Options = Options
                                         --   client folds at compile time (`Passes.Closed`)
   , optExtractable :: Name -> Bool      -- ^ the pure functions whose calls with ground arguments
                                         --   may be initialised on demand, once (`Passes.Closed`)
+  , optAssumeUnreachable :: Bool        -- ^ reaching `unreachable` is undefined, rather than an
+                                        --   abort, so tests of dead alternatives go away
+                                        --   (`Passes.Unreachable`); code generation must then
+                                        --   emit `unreachable` as an assumption
   }
 
 type Lowered = (Program,[(String,String)],[(String,String)])
@@ -101,17 +106,19 @@ pipeline :: Options -> [PipelineStep]
 pipeline opts
   = [ Require "check" checkProgram
     , purePass "paths" pathsProgram
-    , Pass "lazy" (lazyProgram (optLazies opts))
-    , Pass "contify" contifyProgram
-    , Pass "anf" anfProgram
-    , Pass "simplify" simplifyProgram
-    , purePass "liftlams" liftLamsProgram
-    , Require "linear" checkLinear
-    , Pass "perceus" perceusProgram
-    , purePass "tailrec" tailRecProgram
-    , purePass "uniquejoins" uniqueJoinsProgram
-    , Pass "dropspec" dropSpecProgram
     ]
+    ++ [purePass "unreachable" unreachableProgram | optAssumeUnreachable opts]
+    ++ [ Pass "lazy" (lazyProgram (optLazies opts))
+       , Pass "contify" contifyProgram
+       , Pass "anf" anfProgram
+       , Pass "simplify" simplifyProgram
+       , purePass "liftlams" liftLamsProgram
+       , Require "linear" checkLinear
+       , Pass "perceus" perceusProgram
+       , purePass "tailrec" tailRecProgram
+       , purePass "uniquejoins" uniqueJoinsProgram
+       , Pass "dropspec" dropSpecProgram
+       ]
     -- Without reuse every constructor allocates, so FIP is checked only with reuse.
     ++ whenReuse
        [ Advise "fip" checkFip

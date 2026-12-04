@@ -50,6 +50,7 @@ library
       Lidar.Passes.SinkJoins
       Lidar.Passes.TailRec
       Lidar.Passes.UniqueJoins
+      Lidar.Passes.Unreachable
       Lidar.Pretty
       Lidar.Query
       Lidar.Syntax

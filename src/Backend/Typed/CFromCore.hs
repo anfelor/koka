@@ -13,7 +13,7 @@ module Backend.Typed.CFromCore( typedCFromCore, cgenMain ) where
 
 import Data.List( intercalate )
 import Lib.PPrint( Doc, (<.>), linebreak, string )
-import Common.Syntax( BuildType )
+import Common.Syntax( BuildType(..) )
 import Kind.Newtypes( Newtypes )
 import qualified Core.Core as C
 import Backend.Typed.Typed( typedFromCore )
@@ -31,7 +31,7 @@ typedCFromCore buildType sourceDir enableReuse checkAll newtypes imports core
   = (string (ppr tprog) <.> linebreak, map diagnostic (errors ++ warnings), result)
   where
     modName                 = C.coreProgName core
-    (tprog,errors,warnings) = typedFromCore enableReuse checkAll newtypes (foreignOf buildType sourceDir core) imports 1000000 core
+    (tprog,errors,warnings) = typedFromCore enableReuse assumeUnreachable checkAll newtypes (foreignOf buildType sourceDir core) imports 1000000 core
     diagnostic (phase,msg)  = "typed " ++ phase ++ ": " ++ msg
 
     -- Warnings (such as FIP diagnostics) are advisory, like the frontend's FIP warnings.
@@ -42,7 +42,11 @@ typedCFromCore buildType sourceDir enableReuse checkAll newtypes imports core
       | otherwise         = Right (hdr,csrc)
     (hdr,csrc,errs) = cgenModule cenv tprog
 
-    cenv    = CEnv (toLidar modName) (map (toLidar . C.coreProgName) imports)
+    cenv    = CEnv (toLidar modName) (map (toLidar . C.coreProgName) imports) assumeUnreachable
+
+    -- Optimized builds assume that `unreachable` is not reached (Koka's `impossible` is for
+    -- debugging, which runs without optimization).
+    assumeUnreachable = buildType > Debug
 
 -- the entry point of a typed program (`CGen.cgenMain`)
 cgenMain :: String -> Int -> Name -> Name -> String
