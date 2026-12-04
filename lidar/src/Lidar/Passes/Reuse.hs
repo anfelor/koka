@@ -26,16 +26,19 @@
   A uniqueness test gives its unique branch priority: its shared branch may use incoming
   credits only where the unique branch uses them too, and may not ask for more. Otherwise
   a shared-only fallback could spend an outer credit and free it on the unique path.
+  A join body asks for its credits before its jumps are seen, so all of them may pass empty
+  ones. Such credits are removed at the end (`emptyCredits`).
 -}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Passes.Reuse( reuseProgram ) where
 
 import qualified Data.Map as M
-import Data.List( nub, (\\) )
+import Data.List( nub, transpose, (\\) )
 import Data.Maybe( fromMaybe )
+import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( boxTag, child, descendA, descendE, descendV, fvV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
+import Lidar.Traversal( boxTag, child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( trivialTy, defGamma, NameSupply, dropValue, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
 import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
@@ -99,7 +102,7 @@ reuseProgram :: Program -> (Program,[String])
 reuseProgram prog = perBody reuseDef prog
   where
     reuseDef d
-      | passReuse (passesOf d) = evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)
+      | passReuse (passesOf d) = emptyCredits <$> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)
       | otherwise = Right (defBody d)
 
 bind :: [(Path,Ty)] -> R a -> R a
@@ -354,6 +357,46 @@ branchActionsWith unique alts
   where
     freeAll e@Unreachable{} _ = e
     freeAll e rs = foldr Free e rs
+
+-- Remove the credit parameters of join points whose jumps all pass empty credits, top down, so
+-- that a credit that a body passes on to a nested join point is empty there too. Allocations in
+-- an empty credit are fresh, its `free`s vanish, and where it is passed, it is an empty credit
+-- of the same type.
+emptyCredits :: VExpr -> VExpr
+emptyCredits = emptyE M.empty
+
+-- `es`: the credits in scope that are empty, with their types
+emptyE :: M.Map Path VType -> VExpr -> VExpr
+emptyE es expr
+  = case expr of
+      Join j tvs ps e1 e0
+        -> let e0' = emptyE es e0
+               isEmpty (_,_,VReuse{}) vs = all isNoReuse vs
+               isEmpty _ _ = False
+               gone = zipWith isEmpty ps (transpose (jumpArgs j e0') ++ repeat [])
+               keep xs = [x | (x,False) <- zip xs gone]
+               es' = M.union (M.fromList [(x,t) | ((x,_,t),True) <- zip ps gone]) es
+           in Join j tvs (keep ps) (emptyE es' e1) (substJump j (\ts -> Jump j ts . keep) e0')
+      Free r e | M.member r es -> emptyE es e
+      IfFull r _ e2 | M.member r es -> emptyE es e2
+      _ -> runIdentity (descendE pure (Identity . emptyV es) (\_ e -> Identity (emptyE es e)) expr)
+  where
+    isNoReuse v = case v of
+                    NoReuse _ _ -> True
+                    _ -> False
+
+emptyV :: M.Map Path VType -> VVal -> VVal
+emptyV es val
+  = case val of
+      Var r | Just (VReuse _ n p) <- M.lookup r es -> NoReuse n p
+      _ -> mapV (emptyA es) (emptyV es) val
+
+emptyA :: M.Map Path VType -> AVal -> AVal
+emptyA es val
+  = case val of
+      BoxAt r v | M.member r es -> Box (emptyV es v)
+      Lam ps t e -> Lam ps t (emptyE es e)
+      _ -> mapA id (emptyA es) (emptyV es) val
 
 -- values: inner boxes are allocated first
 
