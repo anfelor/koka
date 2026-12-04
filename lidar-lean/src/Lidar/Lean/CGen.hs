@@ -806,7 +806,7 @@ expand pat args = go pat
 genDef :: Env -> M.Map Name Target -> M.Map Name String -> S.Set Name -> S.Set Name -> Def -> G (C,C,[C])
 genDef env tgts cnames beats onDemand def
   = case def of
-      DefFun f _ args _ res body _ ->
+      DefFun f _ args _ res body _ _ ->
         do name <- cname f
            params <- concat <$> mapM (\(x,_,t) -> do ls <- leavesOf t
                                                      return [cType l ++ " " ++ n | (l,n) <- zip ls (leafNames x (length ls))]) args

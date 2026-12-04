@@ -86,7 +86,8 @@ elabDecl x
                   body <- local (\c -> c{ cBorrowed = S.fromList [D.paramVar p | (p,_,Borrowed,_) <- args] })
                             (withLocals [(D.paramVar p,(v,t)) | (p,v,_,t) <- args]
                                (withTok (worlds (drop (length ps') (D.declParams x)) (elabCode r code))))
-                  return (Just (DefFun name [] ([(v,m,t) | (_,v,m,t) <- args] ++ tparam) Owned r body InlineAuto))
+                  return (Just (DefFun name [] ([(v,m,t) | (_,v,m,t) <- args] ++ tparam) Owned r body InlineAuto
+                                      (DefPasses (D.declReuse x) (D.declExtract x))))
              _ -> fail "no signature"
   where
     name = leanName (D.declName x)

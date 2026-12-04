@@ -129,6 +129,8 @@ data Decl = Decl
   , declInit      :: [Init]
   , declSafe      :: Bool
   , declRecursive :: Bool
+  , declReuse     :: Bool          -- ^ whether Lean compiled it with @compiler.reuse@
+  , declExtract   :: Bool          -- ^ whether Lean compiled it with @compiler.extract_closed@
   , declParams    :: [Param]
   , declType      :: Type
   , declValue     :: DeclValue
@@ -362,11 +364,16 @@ rDecl e = case e of
   SList (SSym "decl" : SStr n : rest) -> do
     (l, is, rest') <- rAttrs rest
     case rest' of
-      [SList [SSym "safe", s], SList [SSym "recursive", r], ps, t, v] ->
-        Decl n l is <$> rBool s <*> rBool r <*> rParams ps <*> rType t <*> rValue v
+      SList [SSym "safe", s] : SList [SSym "recursive", r] : opts
+        | (reuse, opts') <- rOff "reuse" opts, (extract, [ps, t, v]) <- rOff "extract-closed" opts' ->
+          Decl n l is <$> rBool s <*> rBool r <*> pure reuse <*> pure extract
+            <*> rParams ps <*> rType t <*> rValue v
       _ -> bad "a declaration" e
   _ -> bad "a declaration" e
   where
+    -- an option that the dump only names when it is off
+    rOff o (SList [SSym o', SSym "false"] : rest) | o == o' = (False, rest)
+    rOff _ rest = (True, rest)
     rValue (SList [SSym "body", c]) = Body <$> rCode c
     rValue (SList (SSym "extern" : xs)) = Extern <$> rExtern xs
     rValue v = bad "a declaration value" v
@@ -511,9 +518,12 @@ sAttrs (Link c ex bx imp ext ne) is =
         sInit IOUnitBuiltinInit = SSym "io-unit-builtin-init"
 
 sDecl :: Decl -> SExp
-sDecl (Decl n l is s r ps t v) =
+sDecl (Decl n l is s r reuse extract ps t v) =
   SList (SSym "decl" : SStr n : sAttrs l is
-         ++ [ SList [SSym "safe", sBool s], SList [SSym "recursive", sBool r], sParams ps, sType t
+         ++ [ SList [SSym "safe", sBool s], SList [SSym "recursive", sBool r] ]
+         ++ [ SList [SSym "reuse", sBool False] | not reuse ]
+         ++ [ SList [SSym "extract-closed", sBool False] | not extract ]
+         ++ [ sParams ps, sType t
             , case v of Body c -> SList [SSym "body", sCode c]
                         Extern xs -> sExtern xs ])
 
