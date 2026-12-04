@@ -17,7 +17,7 @@ A trivial structure is its relevant field: its constructor is the field, a @case
 the field to the scrutinee (and the other fields to erased values), and projecting the field is
 the value itself.
 
-An action (`funTypes`) takes lidar's effect token for the state of the world and returns it
+An action (`funTypes`) takes lidar's world token for the state of the world and returns it
 beside its result. Elaboration keeps the current token, which stands for every local of the
 state (`lcVoid`, bound to `()`): a call of an action takes it and gives the next one, and
 returning a result of an action returns the token beside it. Join points in an action take the
@@ -127,7 +127,7 @@ bindLocal x n t k = withLocals [(x,(v,t))] (k v)
 tokenBinder :: Bool -> E ([(Path,Mode,VType)], E a -> E a)
 tokenBinder False = return ([], tokenIn Nothing)
 tokenBinder True = do k <- fresh "k"
-                      return ([(k,Owned,VToken)], tokenIn (Just k))
+                      return ([(k,Owned,VWorld)], tokenIn (Just k))
 
 tokenIn :: Maybe Path -> E a -> E a
 tokenIn k = local (\c -> c{ cToken = k })
@@ -221,7 +221,7 @@ localType x = do ls <- asks cLocals
 
 -- an argument at type `t`
 argVal :: D.Arg -> VType -> E (K,VVal)
-argVal _ VToken = do k <- asks cToken
+argVal _ VWorld = do k <- asks cToken
                      maybe (fail "an action called without a token") (\p -> return (id, Var p)) k
 argVal a t
   = case a of
@@ -378,7 +378,7 @@ elabValue action t v
 apply :: Bool -> VVal -> [D.Arg] -> E (K,VExpr,VType)
 apply action fv as
   = do let ts = [anyT | _ <- as]
-           (ts',r) | action = (init ts ++ [VToken], withToken anyT)
+           (ts',r) | action = (init ts ++ [VWorld], withToken anyT)
                    | otherwise = (ts, anyT)
        (k,vs) <- args as ts'
        let ft = AFun [(Owned,t) | t <- ts'] r

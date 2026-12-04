@@ -374,7 +374,7 @@ genFun :: Ctx -> Name -> G String
 genFun cx f
   = case M.lookup f (envSigs (cxEnv cx)) of
       Just (SigFun _ ps _ r _) ->
-        do let own = [t | (_,t) <- ps, t /= VToken]
+        do let own = [t | (_,t) <- ps, t /= VWorld]
            pls <- mapM leavesOf own
            rls <- leavesOf r
            tgt <- target cx f
@@ -385,8 +385,8 @@ genFun cx f
                Just cf | length own == length ps && length ps <= closureMaxArgs -> staticClosure cf (length ps)
                _ -> do fn <- fresh "lt_fun"
                        xs <- mapM (const (fresh "a")) ps
-                       let (params,loads) = closureParams [if t == VToken then "_world" else x | (x,(_,t)) <- zip xs ps]
-                       e <- callExpr tgt [(t, if t == VToken then [] else [(LObj,x)]) | (x,(_,t)) <- zip xs ps] rls
+                       let (params,loads) = closureParams [if t == VWorld then "_world" else x | (x,(_,t)) <- zip xs ps]
+                       e <- callExpr tgt [(t, if t == VWorld then [] else [(LObj,x)]) | (x,(_,t)) <- zip xs ps] rls
                        modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ [text ("return " ++ e ++ ";")])) : stLams st })
                        staticClosure fn (length ps)
       _ -> fail ("unknown function " ++ show f)
@@ -440,7 +440,7 @@ genLam cx ps r e
   = do let caps = S.toList (fvA (Lam ps r e))
        capLeaves <- forM caps $ \x -> do ls <- tyOfName cx x >>= leavesOfTy
                                          return (x,ls)
-       pls <- mapM (\(_,_,t) -> leavesOf t) [p | p@(_,_,t) <- ps, t /= VToken]
+       pls <- mapM (\(_,_,t) -> leavesOf t) [p | p@(_,_,t) <- ps, t /= VWorld]
        rls <- leavesOf r
        let fixed = concat [leafNames x (length ls) | (x,ls) <- capLeaves]
            arity = length fixed + length ps
@@ -449,7 +449,7 @@ genLam cx ps r e
        else do
          fn <- fresh "lt_lam"
          body <- genE cx{ cxGamma = M.union (M.fromList [(x,V t) | (x,_,t) <- ps]) (cxGamma cx), cxJoins = M.empty } DReturn e
-         let (params,loads) = closureParams (fixed ++ [if t == VToken then "_world" else localName x | (x,_,t) <- ps])
+         let (params,loads) = closureParams (fixed ++ [if t == VWorld then "_world" else localName x | (x,_,t) <- ps])
          modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ body)) : stLams st })
          if null fixed then staticClosure fn arity else do
            c <- fresh "clo"
@@ -542,7 +542,7 @@ genE cx dest expr
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
-      Total k e -> genE (bindVar cx k (V VToken)) dest e
+      Total k e -> genE (bindVar cx k (V VWorld)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
       Jump j _ vs ->
@@ -559,7 +559,7 @@ genE cx dest expr
       Call f _ vs -> genCall cx dest f vs
       App f vs ->
         do A (AFun ps r) <- tyOfName cx f
-           args <- concat <$> zipWithM (\(_,t) v -> if t == VToken then return [world] else genV cx v) ps vs
+           args <- concat <$> zipWithM (\(_,t) v -> if t == VWorld then return [world] else genV cx v) ps vs
            rls <- leavesOf r
            let n = length args
                app | n <= closureMaxArgs = return ([], call ("lean_apply_" ++ show n) (localName f : args))
@@ -773,7 +773,7 @@ callExpr tgt args rls
     -- an argument of a closure entry: an object, and the world for the token
     entryArg (t,as)
       = case as of
-          [] | t == VToken -> return world
+          [] | t == VWorld -> return world
           [(LObj,e)] -> return e
           _ -> fail ("an argument of " ++ tgtName tgt ++ " that is not an object")
     -- an argument at its impure parameter type: none for `lcVoid`, and none for an erased

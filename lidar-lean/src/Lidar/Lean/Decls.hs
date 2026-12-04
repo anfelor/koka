@@ -15,7 +15,7 @@ Mono types become IR types as follows.
   arity for closures, so a closure is an @any*@ that is cast to a function type where it is
   applied (as @lean_apply_n@ checks the arity at run time).
 * @lcVoid@, the state of @IO@, is @𝟙@. An action, a function whose last parameter is the state
-  and whose result takes the state (such as @EST.Out@), takes lidar's effect token @KCtx@ for
+  and whose result takes the state (such as @EST.Out@), takes lidar's world token @World@ for
   the state instead and returns it beside its result (`funTypes`): passes then keep the order
   of actions. The token has no representation, so the C code is the same.
 * @Nat@ and @String@ are the builtin types @int*@ and @string*@ of literals. The unsigned
@@ -122,7 +122,7 @@ entryName f = leanName (f ++ "._boxed")
 -- the signature of the closure entry of a function with the given signature: each parameter and
 -- the result at @any*@, as closures take them, but for the token of an action
 entrySig :: [(Mode,VType)] -> VType -> Sig
-entrySig ps r = SigFun [] [(Owned, if t == VToken then VToken else anyT) | (_,t) <- ps] Owned (anyResult r) (NoFip False)
+entrySig ps r = SigFun [] [(Owned, if t == VWorld then VWorld else anyT) | (_,t) <- ps] Owned (anyResult r) (NoFip False)
 
 -- the scalars of Lean's runtime, by the name of their type
 rawTypes :: [(D.Name,Raw)]
@@ -210,7 +210,7 @@ irType inds t
 funTypes :: M.Map D.Name D.Inductive -> [D.Type] -> D.Type -> ([VType],VType)
 funTypes inds ps r
   = case reverse ps of
-      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [VToken], withToken (irType inds r))
+      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [VWorld], withToken (irType inds r))
       _ -> (map (irType inds) ps, irType inds r)
 
 -- whether a mono type is an inductive type whose constructors take the state of the world

@@ -11,7 +11,7 @@ The representation of lidar's types in Lean's runtime (@lean.h@).
 Every pointer @A*@ is a @lean_object*@: a constructor object, a unit alternative or a scalar
 boxed by @lean_box@, a closure, or one of the runtime's own objects (@Nat@, @String@, arrays).
 An unboxed value is a list of /leaves/ (@leanLeaves@), each held in a C local: a
-product has one per leaf, @𝟙@ and the effect token have none. A credit is the block it holds,
+product has one per leaf, @𝟙@ and the world token have none. A credit is the block it holds,
 or @NULL@ if it is empty.
 
 Lean's scalars are unsigned (a @char@ is a @uint32_t@); Lean has no signed raw types.
