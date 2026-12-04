@@ -23,8 +23,9 @@
   description in the join body). A recursive join point is sunk in the same way, so that
   `JoinArgs` can capture a borrowed variable that the branch of its entry jumps binds.
 
-  A join point stays outside the binders of the free variables of its body and outside a
-  join that it jumps to or that shadows it.
+  A join point stays outside the binders of the free variables of its body and of the paths
+  that its body binds (a path is bound at most once in a scope), and outside a join that it
+  jumps to or that shadows it.
 -}
 module Lidar.Passes.SinkJoins( sinkJoinsProgram ) where
 
@@ -34,7 +35,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Passes.Common( mapAll )
-import Lidar.Traversal( descendE, fvE, jumpArgs )
+import Lidar.Traversal( bindersE, descendE, fvE, jumpArgs )
 
 sinkJoinsProgram :: Program -> Program
 sinkJoinsProgram prog = prog{ progDefs = [d{ defBody = sjE (defBody d) } | d <- progDefs prog] }
@@ -42,20 +43,22 @@ sinkJoinsProgram prog = prog{ progDefs = [d{ defBody = sjE (defBody d) } | d <- 
 sjE :: VExpr -> VExpr
 sjE expr
   = case expr of
-      Join j tvs ps e1 e2 -> let e1' = sjE e1 in sink [j] (freeIn ps e1') [e1'] (Join j tvs ps e1') (sjE e2)
+      Join j tvs ps e1 e2 -> let e1' = sjE e1 in sink [j] (fixed ps e1') [e1'] (Join j tvs ps e1') (sjE e2)
       JoinRec t ds e -> let ds' = [d{ joinBody = sjE (joinBody d) } | d <- ds]
-                        in sink (map joinName ds') (S.unions [freeIn ps e1 | JoinDef _ _ ps e1 <- ds']) (map joinBody ds') (JoinRec t ds') (sjE e)
+                        in sink (map joinName ds') (S.unions [fixed ps e1 | JoinDef _ _ ps e1 <- ds']) (map joinBody ds') (JoinRec t ds') (sjE e)
       _ -> mapAll (const sjE) expr
   where
-    freeIn ps e1 = fvE e1 `S.difference` S.fromList [x | (x,_,_) <- ps]
+    -- the paths whose binders a join point stays outside of
+    fixed ps e1 = (fvE e1 `S.difference` S.fromList [x | (x,_,_) <- ps]) `S.union` S.fromList (bindersE e1)
 
--- define the join points `js` with their free variables and bodies (`point e` defines them
--- around `e`) in the innermost subexpression of `e` that contains every jump to them
+-- define the join points `js` with the paths `fixed` (their free variables and the paths that
+-- their bodies bind) and bodies (`point e` defines them around `e`) in the innermost
+-- subexpression of `e` that contains every jump to them and binds none of `fixed`
 sink :: [Name] -> S.Set Path -> [VExpr] -> (VExpr -> VExpr) -> VExpr -> VExpr
-sink js free bodies point e
+sink js fixed bodies point e
   = case getConst (descendE (const (Const [])) (const (Const [])) (\xs sub -> Const [xs | jumpsIn sub]) e) of
-      [xs] | movable, all (`S.notMember` free) xs
-        -> runIdentity (descendE Identity Identity (\_ sub -> Identity (if jumpsIn sub then sink js free bodies point sub else sub)) e)
+      [xs] | movable, all (`S.notMember` fixed) xs
+        -> runIdentity (descendE Identity Identity (\_ sub -> Identity (if jumpsIn sub then sink js fixed bodies point sub else sub)) e)
       _ -> point e
   where
     jumpsIn sub = any (\j -> not (null (jumpArgs j sub))) js
