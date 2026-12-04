@@ -15,8 +15,9 @@
   variables of the patterns of its row that it uses are passed as arguments (its
   parameters are fresh), and it captures the other free variables. It is
   polymorphic in the existentials of the patterns of its row, which are only
-  unpacked before the jumps. Elaboration
-  turns these into `Join` and `Jump`; `Simplify` inlines those with a single jump.
+  unpacked before the jumps. One with a single jump is inlined there (`withJoins`), so that
+  elaboration sees the variables of the patterns, at their own types; elaboration turns the
+  others into `Join` and `Jump`.
 
   The rows after a guard that can fail are matched again wherever the guard ends
   up. If that duplicates tests, they become a join point of their own instead
@@ -106,16 +107,37 @@ matchCase env scruts brs
 
 matchRows :: Env -> [TName] -> [([DefGroup],Row)] -> Unique Expr
 matchRows env xs rows
-  = do tree <- withJoins rows <$> compile env xs (map snd rows)
+  = do tree <- withJoins (concatMap fst rows) <$> compile env xs (map snd rows)
        case findIndex (canFail . snd) (init rows) of
          Nothing -> return tree
          Just k  -> do let (pre,post) = splitAt (k+1) rows
                        (jdef,jump) <- closeJoin [] S.empty =<< matchRows env xs post
-                       shared <- withJoins pre . makeLet [jdef] <$> compile env{ envFailure = jump } xs (map snd pre)
+                       shared <- withJoins (concatMap fst pre) . makeLet [jdef] <$> compile env{ envFailure = jump } xs (map snd pre)
                        return (if tests shared < tests tree then shared else tree)
   where
-    withJoins rs = makeLet (concatMap fst rs)
     canFail (_,_,guards) = not (any (\(Guard t _) -> isExprTrue t) guards)
+
+-- the join points `jdefs` around `tree`, where one with a single jump is inlined instead
+withJoins :: [DefGroup] -> Expr -> Expr
+withJoins jdefs tree = makeLet (map DefNonRec multi) (foldr inline tree single)
+  where
+    (single,multi) = partition (\d -> uses (defName d) == 1) (flattenDefGroups jdefs)
+    -- a jump in a default counts twice, as a lazy match copies its default (`lazyCase`)
+    uses j = foldExpr (\e n -> case e of
+                                 Var x _ | getName x == j -> n + 1
+                                 Case _ brs -> n + length [() | Branch [PatWild] [Guard _ (App f _)] <- brs, jumpTo j f]
+                                 _ -> n) (0 :: Int) tree
+    -- the type arguments of the jump are the existentials of the join point (`closeJoin`)
+    inline d = rewriteBottomUp (\e -> case e of
+                                        App f args | jumpTo (defName d) f, Lam ps _ body <- untype (defExpr d) -> zip ps args |~> body
+                                        _ -> e)
+    jumpTo j f = case f of
+                   Var x _     -> getName x == j
+                   TypeApp g _ -> jumpTo j g
+                   _           -> False
+    untype e = case e of
+                 TypeLam _ e' -> untype e'
+                 _            -> e
 
 tests :: Expr -> Int
 tests expr

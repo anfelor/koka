@@ -12,13 +12,14 @@ module Backend.Typed.Elab.Monad( Env(..), St(..), E
                               , runE, failE, tr, env, withLocals, withTypedLocals, withFields, withTVars, withHole
                               , withResult, result
                               , rootOf, fresh, freshName, recordSig, note, vt
-                              , currentToken, setToken, takeToken, takeTokenIf, tokenIn, region, branch
+                              , currentToken, setToken, takeToken, takeTokenIf, tokenIn, funBody, regionAllowed, region, branch
                               ) where
 
 import Control.Monad.Reader
 import Control.Monad.State
 import qualified Data.Map as M
 import qualified Data.Set as S
+import Data.Maybe( isJust, isNothing )
 import Common.Name
 import Type.Type( Type )
 import Kind.Newtypes
@@ -46,8 +47,10 @@ data Env = Env{ envNT :: Newtypes, envTypes :: TypeDefs, envLocals :: S.Set Name
 -- `stToken`: the current effect token, if the expression is token-threaded (see "The effect
 -- token" in `Syntax`). Elaboration follows the order of evaluation: a call takes the token,
 -- and a binder of the result of a call sets the next one.
+-- `stOuter`: whether a token is in scope that the expression does not thread, as in a `let`
+-- whose expression takes none (`bindExpr`).
 -- `stSigs`: the signatures of the globals used so far, by their Koka names.
-data St = St{ stUniq :: Int, stSigs :: M.Map Name Sig, stNotes :: [String], stToken :: Maybe Path }
+data St = St{ stUniq :: Int, stSigs :: M.Map Name Sig, stNotes :: [String], stToken :: Maybe Path, stOuter :: Bool }
 
 -- Elaboration owns its environment, state and failure independently of IR passes.
 newtype E a = E (ReaderT Env (StateT St (Either String)) a)
@@ -78,9 +81,12 @@ withTypedLocals xs m = withLocals (map fst xs) (local (\e -> e{ envBinders = M.u
 
 -- Pattern-field getters are emitted at each use, rather than eagerly at the
 -- match. Paths subsequently reuses already established canonical components.
-withFields :: [(Name,(K,VVal))] -> E a -> E a
-withFields fs action = withLocals (map fst fs)
-  (local (\e -> e{ envFields = M.union (M.fromList fs) (envFields e) }) action)
+-- A field with a type is bound at that type, and coerced at each use, like a typed local.
+withFields :: [(Name,(K,VVal),Maybe VType)] -> E a -> E a
+withFields fs action = withLocals [x | (x,_,_) <- fs]
+  (local (\e -> e{ envFields = M.union (M.fromList [(x,g) | (x,g,_) <- fs]) (envFields e)
+                 , envBinders = M.union (M.fromList [(x,t) | (x,_,Just t) <- fs])
+                                        (M.withoutKeys (envBinders e) (S.fromList [x | (x,_,_) <- fs])) }) action)
 
 withHole :: Name -> Maybe VVal -> E a -> E a
 withHole x v = local (\e -> e{ envHoles = M.insert x v (envHoles e) })
@@ -137,13 +143,26 @@ takeTokenIf False = return (id,[])
 takeTokenIf True = do (k,v) <- takeToken
                       return (k,[v])
 
--- an elaboration with the current token `k`, after which the token is what it was before
+-- an elaboration with the current token `k`, after which the token is what it was before;
+-- without one, the current token stays in scope (`stOuter`)
 tokenIn :: Maybe Path -> E a -> E a
-tokenIn k m = do old <- currentToken
-                 setToken k
-                 x <- m
-                 setToken old
-                 return x
+tokenIn k m = do st <- get
+                 scoped k (stOuter st || (isNothing k && isJust (stToken st))) m
+
+-- the body of a function, whose token is `k`: no other token is in scope
+funBody :: Maybe Path -> E a -> E a
+funBody k = scoped k False
+
+scoped :: Maybe Path -> Bool -> E a -> E a
+scoped k outer m = do st0 <- get
+                      put st0{ stToken = k, stOuter = outer }
+                      x <- m
+                      modify (\st -> st{ stToken = stToken st0, stOuter = stOuter st0 })
+                      return x
+
+-- whether the expression may be a `[total]` region: no token is in scope
+regionAllowed :: E Bool
+regionAllowed = gets (\st -> isNothing (stToken st) && not (stOuter st))
 
 -- An expression at the type `result` that takes a token: in code without one, it is a
 -- `[total]` region, whose body has a token and its result type with a token.

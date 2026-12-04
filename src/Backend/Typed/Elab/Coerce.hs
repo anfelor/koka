@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded, genVal, genPtr, applyFun, wrapped ) where
+module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), genVal, genPtr, applyFun, wrapped ) where
 
 import qualified Data.Map as M
 import Data.Maybe( isJust )
@@ -246,6 +246,7 @@ coerceYielded = coerceResult True
 
 coerceResult :: Bool -> VType -> VType -> VExpr -> E VExpr
 coerceResult always from to e
+  | Just (from0,to0) <- testedAt from to = tested always from0 to0 to e
   | alphaEq from to = return e
   | Just to0 <- unToken to, Nothing <- unToken from
   = do (kt,k) <- takeToken
@@ -254,10 +255,51 @@ coerceResult always from to e
   = checked from to e
   | castable from to && (yields from || not (yields to)) && not (wrapped from to)
   = return (CastEv from to e)
-  | Just from0 <- unToken from, Just to0 <- unToken to
-  = tested always from0 to0 to e
   | otherwise
   = coerceTo from to e Ret
+
+-- The types without tokens of a result `from` and of its type `to` where `coerceResult` coerces
+-- it by `tested`: both have a token, and the result is not cast.
+testedAt :: VType -> VType -> Maybe (VType,VType)
+testedAt from to
+  | Just from0 <- unToken from, Just to0 <- unToken to
+  , not (alphaEq from to)
+  , not (castable from to && (yields from && not (yields to) || (yields from || not (yields to)) && not (wrapped from to)))
+  = Just (from0,to0)
+  | otherwise = Nothing
+
+-- A test for a yield of a result, in an expression of the type `testType`: its yielding branch
+-- and the branch that does not yield, which binds the value to `testVar`, each given its new token.
+data Test = Test{ testVar :: Path, testType :: VType, testYielding :: Path -> E VExpr, testValue :: Path -> E VExpr }
+
+-- `e : from` at `to` (`t? ⊗ KCtx`), followed by the test `test` of its result, whose value is
+-- bound at `t`. Where the coercion tests the result itself (`tested`), the coercion moves into
+-- the branch of that test that does not yield, which continues with `test`: one test remains,
+-- as in Koka's C backend. If `e` always yields (`coerceYielded`), that branch is `unreachable`.
+coerceTested :: Bool -> VType -> VType -> VExpr -> Test -> E VExpr
+coerceTested always from to e test
+  | Just (from0,to0) <- testedAt from to, yields from0
+  = testOn from0 e test (\r0 k -> if always then return (Unreachable Nothing (testType test)) else
+                           do (k1,w) <- extract from0 r0 (testType test)
+                              (k2,v) <- coerce (unNull from0) (unNull to0) w
+                              k1 . k2 . Let (testVar test) (unNull to0) (Ret v) <$> testValue test k)
+  | Just to0 <- unToken to
+  = do e' <- coerceResult always from to e
+       testOn to0 e' test (\r0 k -> IsNull (Var r0) (Unreachable Nothing (testType test)) . (,) (testVar test) <$> testValue test k)
+  | otherwise = failE ("a test for a yield of a result without a token: " ++ ppr to)
+
+-- `e : u ⊗ KCtx` tested for a yield, whose branch that does not yield is `value`, given the
+-- value `r.0` and the new token
+testOn :: VType -> VExpr -> Test -> (Path -> Path -> E VExpr) -> E VExpr
+testOn u e test value
+  = do r <- fresh "r"
+       r0 <- fresh "r"
+       k <- fresh "k"
+       k3 <- fresh "k"
+       e3 <- testYielding test k3
+       k2 <- fresh "k"
+       e2 <- value r0 k2
+       return (Let r (withToken u) e (Proj (Var r) 0 r0 (Proj (Var r) 1 k (IfYielding (Var k) (k3,e3) (k2,e2)))))
 
 -- `e : U?` or `U? ⊗ KCtx`, which Koka does not test, at `to`: its U is extracted by a test for
 -- null, which fails only if Koka's typing is wrong (cast instead where `envTrusted`)
@@ -325,7 +367,7 @@ wrapFun tvs itvs ps r qs s v
            (ps0,pk) = tokenParam ps
            token = if qk then Just (last ys) else Nothing
        (ks,args) <- unzip <$> mapM (\((_,q),(_,p),y) -> coerceInst q p (Var y)) (zip3 qs0 ps0 ys)
-       body <- tokenIn token $ withResult s $ (if pk then region else id) $
+       body <- funBody token $ withResult s $ (if pk then region else id) $
                do (kt,targs) <- takeTokenIf pk
                   call <- applyFun (AFun ps r) (tapp v (map AVar itvs)) (args ++ targs)
                   expect <- result
@@ -334,15 +376,15 @@ wrapFun tvs itvs ps r qs s v
        genVal (VPtr (forallA tvs (AFun qs s))) lam
 
 -- Immediately applied coercion adapters need no closure, unless the adapter is a `[total]`
--- region in token-threaded code. Bind arguments outside
+-- region where a token is in scope (`regionAllowed`). Bind arguments outside
 -- the lambda's scope first, so its parameters cannot capture names in later arguments.
 -- A top-level function is called directly rather than through its static closure. Any
 -- other function value of type `a` is bound first, so that the closure that `[app]`
 -- consumes is a child of a variable, which can be duplicated (`[dup]` is on pointers).
 applyFun :: AType -> VVal -> [VVal] -> E VExpr
 applyFun a f@(Ptr _ (Lam ps _ body)) args
-  = do token <- currentToken
-       if isJust token && hasRegion body then applyClosure a f args else inlineFun ps body args
+  = do free <- regionAllowed
+       if not free && hasRegion body then applyClosure a f args else inlineFun ps body args
 applyFun a fv args
   | Just (f,tys) <- knownFun fv []
   = return (Call f tys args)
