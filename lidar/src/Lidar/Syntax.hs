@@ -1081,8 +1081,9 @@ data Def
   -- The result is owned or unique. Elaboration, imported functions and closures only have
   -- owned results. Whether a function is inlined (`defInline`) does not change its typing:
   -- C generation defines an `inline` function (`InlineAlways`) in the header, where other
-  -- modules can inline it, and no other (`noinline` or unannotated `InlineAuto`).
-  = DefFun{ defName :: Name, defParams :: [TVar], defArgs :: [(Path,Mode,VType)], defResMode :: Mode, defRes :: VType, defBody :: VExpr, defInline :: DefInline }
+  -- modules can inline it, and no other (`noinline` or unannotated `InlineAuto`). Nor do the
+  -- passes that a definition opts out of (`defPasses`).
+  = DefFun{ defName :: Name, defParams :: [TVar], defArgs :: [(Path,Mode,VType)], defResMode :: Mode, defRes :: VType, defBody :: VExpr, defInline :: DefInline, defPasses :: DefPasses }
 
   --   ∅ | ∅ ⊢ e : V
   --  ───────────────────────── [defval]
@@ -1106,6 +1107,22 @@ instance Show DefInline where
               InlineNever  -> "noinline"
               InlineAlways -> "inline"
               InlineAuto   -> "autoinline"
+
+-- The optional passes that run on a function, which a client can turn off for some of its
+-- functions (Lean's options `compiler.reuse` and `compiler.extract_closed`, set per declaration):
+-- constructor reuse (`Passes.Reuse`), and the extraction of closed values (`Passes.Closed`).
+-- `Passes.LiftLams` gives the functions it lifts those of their parent.
+data DefPasses = DefPasses{ passReuse :: Bool, passExtract :: Bool }
+               deriving (Eq,Show)
+
+allPasses :: DefPasses
+allPasses = DefPasses True True
+
+-- the optional passes that run on a definition: all of them on a value
+passesOf :: Def -> DefPasses
+passesOf def = case def of
+                 DefFun{ defPasses = pa } -> pa
+                 DefVal{} -> allPasses
 
 -- Koka's `fip` annotation of a function (as `Common.Syntax.Fip`), which `Passes.CheckFip` checks
 data Fip = Fip   { fipAlloc_ :: !FipAlloc }

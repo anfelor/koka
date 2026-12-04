@@ -71,7 +71,7 @@ reserved s = null s || "(" `isPrefixOf` s || s `elem` keywords || "box@" `isPref
     keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop free"
                       ++ " if-unique if-full then else join rec and jump fn gen forall exists unreachable"
                       ++ " cast cast-ev total memoize ctx ctx-copy hole some null is-null if-yielding yield up down lock @ @copy _"
-                      ++ " module data con inline noinline fun val ondemand extern foreign Box Scalar I KCtx NaN Infinity"
+                      ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I KCtx NaN Infinity"
                       ++ " char ssize_t intptr_t float64 float32 int64 int32 int16 int8 uint8")
 
 -- a path with all its steps
@@ -366,6 +366,11 @@ inline :: DefInline -> Doc ann
 inline InlineAuto = emptyDoc
 inline inl        = viaShow inl <> space   -- `inline` or `noinline`
 
+-- the passes that a function opts out of
+passesDoc :: DefPasses -> Doc ann
+passesDoc (DefPasses reuse extract)
+  = hcat ([ "noreuse " | not reuse ] ++ [ "noextract " | not extract ])
+
 -- an annotation, before `fun` as in Koka
 fipDoc :: Fip -> Doc ann
 fipDoc fip = if isFipTop fip then emptyDoc else viaShow fip <> space
@@ -374,7 +379,7 @@ fipDoc fip = if isFipTop fip then emptyDoc else viaShow fip <> space
 prettyDef :: PP ann -> Fip -> Def -> Doc ann
 prettyDef pp fip def
   = case def of
-      DefFun f vs ps q r e inl -> inline inl <> fipDoc fip <> "fun" <+> nm f <> tyParams vs <> params pp ps <+> colon <+> mode q <> prettyV pp r <+> "=" `body` e
+      DefFun f vs ps q r e inl pa -> inline inl <> passesDoc pa <> fipDoc fip <> "fun" <+> nm f <> tyParams vs <> params pp ps <+> colon <+> mode q <> prettyV pp r <+> "=" `body` e
       DefVal x vs ini t e      -> (if ini == OnDemand then "ondemand val" else "val") <+> nm x <> tyParams vs <+> colon <+> prettyV pp t <+> "=" `body` e
   where
     hd `body` e = vsep [hd, indent 2 (prettyExpr pp e)]

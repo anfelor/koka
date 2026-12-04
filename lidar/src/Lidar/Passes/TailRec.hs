@@ -151,7 +151,7 @@ renaming ts us
 -- the worker of a group of functions, and their wrappers
 mutual :: [Def] -> (Def,[Def])
 mutual ds
-  = (DefFun w tvs ((s,q,sumT) : own) (defResMode d1) res (JoinRec res points (CaseV (Var s) (zipWith3 enter [0..] js points))) InlineAuto
+  = (DefFun w tvs ((s,q,sumT) : own) (defResMode d1) res (JoinRec res points (CaseV (Var s) (zipWith3 enter [0..] js points))) InlineAuto (defPasses d1)
     , zipWith wrapper [0..] ds)
   where
     d1 = head ds

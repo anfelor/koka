@@ -122,7 +122,7 @@ elabFunDef inl def pars body
        body' <- withTVars tvs (withTypedLocals [(getName p,t) | (p,(_,t)) <- zip pars args] (tokenIn token (elabExprAt res body)))
        let params = withParamModes (defModes def) args
            args' = [(rootOf (getName p),m,t) | (p,(m,t)) <- zip pars params] ++ k
-       return (DefFun (toLidar (C.defName def)) tvs args' Owned res body' inl, SigFun tvs params Owned res (defFip (C.defSort def)))
+       return (DefFun (toLidar (C.defName def)) tvs args' Owned res body' inl allPasses, SigFun tvs params Owned res (defFip (C.defSort def)))
 
 -- the token parameter of a function with the parameters `ps`, if it has one, and the token in
 -- its body

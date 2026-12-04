@@ -731,7 +731,7 @@ parseProgram types sigs externs src
 sigOf :: Fip -> Def -> Sig
 sigOf fip def
   = case def of
-      DefFun _ tvs ps q r _ _ -> SigFun tvs [(m,t) | (_,m,t) <- ps] q r fip
+      DefFun _ tvs ps q r _ _ _ -> SigFun tvs [(m,t) | (_,m,t) <- ps] q r fip
       DefVal _ tvs _ t _ -> SigVal tvs t
 
 programP :: P (Name,[Item])
@@ -747,6 +747,7 @@ itemP = do modifyState (\st -> st{ psBinders = M.empty })
 
 funP :: P Item
 funP = do inl <- option InlineAuto ((InlineAlways <$ kw "inline") <|> (InlineNever <$ kw "noinline"))
+          pa <- DefPasses <$> option True (False <$ kw "noreuse") <*> option True (False <$ kw "noextract")
           fip <- fipP
           kw "fun"
           n <- globalName <$> nameP
@@ -755,8 +756,9 @@ funP = do inl <- option InlineAuto ((InlineAlways <$ kw "inline") <|> (InlineNev
           sym ":"
           q <- modeP
           r <- vP
-          (do sym "="; args <- mapM named ps; e <- exprP; return (IDef fip (DefFun n tvs args q r e inl)))
+          (do sym "="; args <- mapM named ps; e <- exprP; return (IDef fip (DefFun n tvs args q r e inl pa)))
             <|> (do when (inl /= InlineAuto) (fail ("a " ++ show inl ++ " function without a body"))
+                    when (pa /= allPasses) (fail "a function without a body that opts out of passes")
                     ts <- mapM unnamed ps; return (ISig n (SigFun tvs ts q r fip)))
   where
     param = do m <- modeP; mx <- optionMaybe (try (pathP <* sym ":")); t <- vP; x <- traverse rootBinder mx; return (m,x,t)

@@ -1303,7 +1303,7 @@ genExtern cx dest f tys vs ext
 genDef :: Env -> CEnv -> Def -> G (Doc,Doc,Doc)
 genDef env cenv def
   = case def of
-      DefFun f _ args _ res body _
+      DefFun f _ args _ res body _ _
         -> do let (cps,tokens) = erased [(x,t) | (x,_,t) <- args]
               pcts <- mapM (ctype . snd) cps
               rct  <- ctype res

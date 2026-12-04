@@ -94,8 +94,13 @@ scope ask action
        put s'{ rsCredits = rsCredits s, rsAsked = rsAsked s }
        return (x, rsAsked s')
 
+-- | Reuse in the definitions that do not opt out of it.
 reuseProgram :: Program -> (Program,[String])
-reuseProgram prog = perBody (\d -> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)) prog
+reuseProgram prog = perBody reuseDef prog
+  where
+    reuseDef d
+      | passReuse (passesOf d) = evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)
+      | otherwise = Right (defBody d)
 
 bind :: [(Path,Ty)] -> R a -> R a
 bind bs = local (\re -> re{ reGamma = bindAll bs (reGamma re) })

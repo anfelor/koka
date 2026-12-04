@@ -117,7 +117,7 @@ liftDef sigs def
     define :: [TVar] -> [(Path,Mode,VType)] -> VType -> VExpr -> State (Int,[Def],NameSupply) Name
     define tvs ps r e
       = state (\(n,ds,ns) -> let g = makeHiddenName ("lam" ++ show n) (defName def)
-                             in (g, (n+1, DefFun g tvs ps Owned r e InlineAuto : ds, ns)))
+                             in (g, (n+1, DefFun g tvs ps Owned r e InlineAuto (passesOf def) : ds, ns)))
 
     -- the calls through x of the known function h, as direct calls
     directCalls :: Path -> Known -> VExpr -> State (Int,[Def],NameSupply) VExpr

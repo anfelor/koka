@@ -51,9 +51,9 @@ annotateProgram prog
 annDef :: Env -> Def -> An Def
 annDef env def
   = case def of
-      DefFun f tvs ps q r e inl -> do ps' <- annParams c0 ps
-                                      e' <- annE (bindVars [(x,V t) | (x,_,t) <- ps'] c0) e r
-                                      return (DefFun f tvs ps' q r e' inl)
+      DefFun f tvs ps q r e inl pa -> do ps' <- annParams c0 ps
+                                         e' <- annE (bindVars [(x,V t) | (x,_,t) <- ps'] c0) e r
+                                         return (DefFun f tvs ps' q r e' inl pa)
       DefVal x tvs ini t e -> DefVal x tvs ini t <$> annE c0 e t
   where
     c0 = Ctx env M.empty M.empty

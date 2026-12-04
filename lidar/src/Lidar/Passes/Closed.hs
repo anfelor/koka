@@ -63,8 +63,9 @@ import Lidar.Env( Env(..), envOf, M, ask, evalM )
 import Lidar.Query( Gamma )
 import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf )
 
--- | Extract the closed ground values and calls of the functions of a program, given the
--- functions whose calls the client folds and those whose calls it can initialise on demand.
+-- | Extract the closed ground values and calls of the functions of a program that do not opt
+-- out of it, given the functions whose calls the client folds and those whose calls it can
+-- initialise on demand.
 closedProgram :: (Name -> Bool) -> (Name -> Bool) -> Program -> (Program,[String])
 closedProgram foldable extractable prog
   = ( prog{ progSigs = M.union (progSigs prog) (M.fromList [(x,SigVal [] t) | DefVal x _ _ t _ <- new])
@@ -75,11 +76,12 @@ closedProgram foldable extractable prog
     new = reverse (stDefs st)
     groups = recGroups globalsE prog
     closedDef def = case def of
-                      DefFun{} -> do let group = M.findWithDefault S.empty (defName def) groups
-                                     r <- closedBody (envOf prog) foldable extractable group def
-                                     return (either (\err -> (def,[show (defName def) ++ ": " ++ err]))
-                                                    (\body -> (def{ defBody = body },[])) r)
-                      DefVal{} -> return (def,[])
+                      DefFun{} | passExtract (defPasses def)
+                        -> do let group = M.findWithDefault S.empty (defName def) groups
+                              r <- closedBody (envOf prog) foldable extractable group def
+                              return (either (\err -> (def,[show (defName def) ++ ": " ++ err]))
+                                             (\body -> (def{ defBody = body },[])) r)
+                      _ -> return (def,[])
 
 -- the globals made so far by their bodies, the new definitions (last first), the next number,
 -- and the new globals initialised when the program is loaded
