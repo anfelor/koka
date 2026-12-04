@@ -10,8 +10,7 @@
 {- A-normal form (after `Contify`).
 
   Nested lets are reassociated. Roots are unique throughout a definition, so moving a let
-  out of its bound computation cannot capture a variable in its continuation. A let is not
-  moved into or out of the bound computation of a result that may yield.
+  out of its bound computation cannot capture a variable in its continuation.
 
   A let whose bound computation has several tail positions becomes a join point for its
   continuation (a commuting conversion, as in case-of-case):
@@ -22,8 +21,8 @@
   `let x' = t in jump j(x')`. Jumps to the join points of the bound computation stay, as
   their bodies are converted. The join point captures the free variables of the
   continuation (Perceus passes them at the jumps). The conversion is skipped if the bound
-  computation binds one of them again, if x is a context, which may need to be unique, or if
-  x may be the dummy of a yield.
+  computation binds one of them again, or if x is a context, which may need to be unique. A
+  test for a yield is a branch like any other: its two branches are tail positions.
 
   This runs after `Contify`, as converting the calls of a closure in the tail positions
   would prevent its contification. `Simplify` then inlines the joins with a single jump or a
@@ -40,7 +39,6 @@ import Lidar.Syntax
 import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs )
 import Lidar.Passes.Common( NameSupply, freshFor, freshNameFrom, perBody )
 import Lidar.Env( M, evalM, state )
-import Lidar.Types( yields )
 
 type P a = M () NameSupply a
 
@@ -58,7 +56,7 @@ anfE expr
          _ -> return expr'
 
 bind :: Path -> VType -> VExpr -> VExpr -> P VExpr
-bind x t (Let y s e1 e2) body | not (yields t || yields s) = Let y s e1 <$> bind x t e2 body
+bind x t (Let y s e1 e2) body = Let y s e1 <$> bind x t e2 body
 bind x t (LetGlob y h ts e) body = LetGlob y h ts <$> bind x t e body
 bind x t e body
   | tailCount e > 1, joinable, S.disjoint (fvE body) (S.fromList (bindersE e))
@@ -66,9 +64,7 @@ bind x t e body
        Join j [] [(x,Owned,t)] body <$> toJumps j t e
   | otherwise = return (Let x t e body)
   where
-    joinable = case t of
-                 VCtx{} -> False
-                 _ -> not (yields t)
+    joinable = case t of { VCtx{} -> False; _ -> True }
 
 -- Replace each tail position of an expression by a jump to `j` that passes its result.
 toJumps :: Name -> VType -> VExpr -> P VExpr
@@ -82,13 +78,11 @@ toJumps j t expr
                            return (Let y t e (jump (Var y)))
 
 -- One layer of the tail positions of an expression, or `Nothing` if it is a tail itself. A
--- jump has none, and a lambda, `gen` and a recursive join point are tails. So is a test for a
--- yield: the continuation cannot know its outcome.
+-- jump has none, and a lambda, `gen` and a recursive join point are tails.
 descendTails :: Applicative f => (VExpr -> f VExpr) -> VExpr -> Maybe (f VExpr)
 descendTails go expr
   = case expr of
       Let x t e1 e2 -> Just (Let x t e1 <$> go e2)
-      IfYielding{} -> Nothing
       Jump{} -> Just (pure expr)
       Gen{} -> Nothing
       CastEv{} -> Nothing
