@@ -37,7 +37,7 @@ import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
 import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE )
-import Lidar.Layout( leaves, shapeIsHeap )
+import Lidar.Layout( shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes )
 import Lidar.Lean.CGen.Layout
@@ -140,7 +140,7 @@ tyOfName :: Ctx -> Path -> G Ty
 tyOfName cx x = liftQ (inferVar (cxGamma cx) x)
 
 leavesOf :: VType -> G [Leaf]
-leavesOf t = liftQ (mapM leafOf (leaves t))
+leavesOf t = map fst <$> liftQ (leanLeaves t)
 
 leavesOfTy :: Ty -> G [Leaf]
 leavesOfTy (V t) = leavesOf t
@@ -164,10 +164,11 @@ shareValAlias cx v x
 objectLeaves :: Ctx -> Path -> G [(String,Bool)]
 objectLeaves cx x
   = do t <- tyOfName cx x
-       ls <- leavesOfTy t
-       let ts = case t of { A _ -> [t]; V v -> map V (leaves v) }
-       return [ (n, S.member x (cxShared cx) || isObject (cxEnv cx) u)
-              | (LObj,u,n) <- zip3 ls ts (leafNames x (length ls)) ]
+       lts <- case t of
+                A _ -> return [(LObj, Just t)]
+                V v -> map (fmap (fmap V)) <$> liftQ (leanLeaves v)
+       return [ (n, S.member x (cxShared cx) || maybe False (isObject (cxEnv cx)) u)
+              | ((LObj,u),n) <- zip lts (leafNames x (length lts)) ]
 
 -- whether a value of type `t` is always an object
 isObject :: Env -> Ty -> Bool
@@ -306,8 +307,10 @@ genV cx val
       Up v -> genV cx v
       Some v -> genV cx v
       Pack _ _ v -> genV cx v
-      Inj i t UnitV | [l] <- either (const []) (:[]) (leafOf t) -> return ["((" ++ cType l ++ ")" ++ show i ++ ")"]
-      Inj _ _ _ -> fail "a value sum with payloads"
+      Inj i (VSum ts) v -> do l <- liftQ (sumLayout ts)
+                              es <- genV cx v
+                              return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
+      Inj _ t _ -> fail ("an injection into " ++ show t)
       Tuple vs -> concat <$> mapM (genV cx) vs
       Ptr _ a -> (:[]) <$> genA cx 0 a
       Hole -> fail "a constructor context"
@@ -616,11 +619,15 @@ genE cx dest expr
            ls <- leavesOf t
            (pre,es) <- bindValue cx v ls
            ts <- case t of
-                   VSum ts | [_] <- ls -> return ts
-                   _ -> fail "a case on a value sum with payloads"
+                   VSum ts -> return ts
+                   _ -> fail ("a case on " ++ show t)
+           l <- liftQ (sumLayout ts)
+           -- the alternative's leaves are moved out of the slots; the others hold no objects
            brs <- forM alts $ \(i,x,e) ->
-                    do body <- genE (bindVar cx x (V (snd (ts !! i)))) dest e
-                       return (["case " ++ show i ++ ":"], body)
+                    do let u = snd (ts !! i)
+                       us <- leavesOf u
+                       body <- genE (bindVar cx x (V u)) dest e
+                       return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body)
            return (pre ++ switch (head es) brs)
       IfWhnf{} -> fail "a lazy value"
       IfYielding{} -> fail "an effect yield"
@@ -660,7 +667,8 @@ bindValue cx v ls
 -- the first leaf and the type of field i of a product
 fieldRange :: VType -> Int -> Either String (Int,VType)
 fieldRange (VProd fs) i
-  | i < length fs = Right (sum (map (length . leaves . snd) (take i fs)), snd (fs !! i))
+  | i < length fs = do ns <- mapM (fmap length . leanLeaves . snd) (take i fs)
+                       Right (sum ns, snd (fs !! i))
 fieldRange _ _ = Left "projection of a non-product"
 
 -- The tag of a boxed sum: in the header if every alternative is a block, the unboxed scalar if

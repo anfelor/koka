@@ -28,7 +28,6 @@ import Numeric( showOct )
 import Lidar
 import Lidar.Env( Env(..), M, runM, liftE, ask, gets, modify )
 import Lidar.Query( Gamma, inferV )
-import Lidar.Layout( leaves )
 import Lidar.Ground
 import Lidar.Lean.Decls( leanName, rawOfNat )
 import Lidar.Lean.CGen.Layout
@@ -131,7 +130,7 @@ writeValue x t (Ground binds res)
   = do modify (\st -> st{ stNext = 0, stLocals = M.empty, stGamma = M.empty })
        mapM_ bind binds
        v <- binding t res
-       ls <- liftE (mapM leafOf (leaves t))
+       ls <- map fst <$> liftE (leanLeaves t)
        modify (\st -> st{ stGlobals = M.insert x v (stGlobals st) })
        case (ls, valLeaves v) of
          ([l],[g]) -> return (cType l, leafC g)
@@ -163,7 +162,8 @@ genVal val
       Lit (LitSmallInt n) | n >= 0 -> return (leavesOnly [GObj (tagged n)])
       Lit (LitInt _ n) | n >= 0 -> return (leavesOnly [GScalar n])
       Lit (LitChar c) -> return (leavesOnly [GScalar (toInteger (ord c))])
-      Inj i t UnitV | Right (LScalar _) <- leafOf t -> return (leavesOnly [GScalar (toInteger i)])
+      Inj i t UnitV | Right [_] <- leanLeaves t -> return (leavesOnly [GScalar (toInteger i)])
+      Inj{} -> fail "a static value sum with payloads"
       Tuple vs -> leavesOnly . concatMap valLeaves <$> mapM genVal vs
       Ptr _ (Constant (ConstString s)) -> do o <- stringObject s
                                              return (Val [GObj o] (Just s) Nothing)
@@ -185,7 +185,7 @@ genObj tag val
       Box v -> do env <- cxEnv <$> ask
                   g <- gets stGamma
                   t <- liftE (inferV env g v)
-                  ls <- liftE (mapM leafOf (leaves t))
+                  ls <- map fst <$> liftE (leanLeaves t)
                   fs <- genVal v
                   ctorObject tag ls (valLeaves fs)
       Fun{} -> closureObject val

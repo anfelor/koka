@@ -10,12 +10,18 @@ The representation of lidar's types in Lean's runtime (@lean.h@).
 
 Every pointer @A*@ is a @lean_object*@: a constructor object, a unit alternative or a scalar
 boxed by @lean_box@, a closure, or one of the runtime's own objects (@Nat@, @String@, arrays).
-An unboxed value is a list of /leaves/ (@Lidar.Layout.leaves@), each held in a C local: a
+An unboxed value is a list of /leaves/ (@leanLeaves@), each held in a C local: a
 product has one per leaf, @𝟙@ and the effect token have none. A credit is the block it holds,
 or @NULL@ if it is empty.
 
-Lean's scalars are unsigned (a @char@ is a @uint32_t@); Lean has no signed raw types. An
-enumeration is a scalar of the size Lean gives it.
+Lean's scalars are unsigned (a @char@ is a @uint32_t@); Lean has no signed raw types.
+
+Lean has no value sums, except enumerations, so a value sum has a layout of lidar-lean's own: a
+tag, then slots. The tag is a scalar of the size Lean gives an enumeration of the alternatives.
+Each kind of leaf has as many slots as the alternative with the most leaves of that kind, and the
+j-th leaf of that kind of an alternative is in the j-th slot of the kind. The slots that the
+alternative does not use hold @lean_box(0)@, @NULL@ or @0@, so dup and drop need no tag. An
+enumeration has no slots.
 
 A box @Box V@ with tag i is a constructor object with tag i (Lean's @cidx@), whose fields are the
 leaves of V in Lean's order (@getCtorLayout@ in Lean's @ToImpureType.lean@): the objects, then
@@ -26,15 +32,17 @@ object field; each spill object holds the next 254 objects and links to the next
 last, which holds the rest (@spilled@ fields in Lean's @ToImpureType.lean@).
 -}
 module Lidar.Lean.CGen.Layout
-  ( Leaf(..), leafOf, cType
+  ( Leaf(..), leanLeaves, cType
+  , SumLayout(..), sumLayout, injLeaves, altLeaves
   , Slot(..), Payload(..), payload, allocCtor, readSlot, writeSlot, allocSpills, releaseSpills
   , boxScalar, unboxScalar, scalarSize
   ) where
 
 import qualified Data.Map as M
+import Data.List( nub )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Layout( isEnum )
+import Lidar.Layout( leaves )
 
 -- | The representation of a leaf.
 data Leaf = LObj          -- ^ a @lean_object*@
@@ -42,16 +50,48 @@ data Leaf = LObj          -- ^ a @lean_object*@
           | LScalar Raw   -- ^ an unsigned scalar or a float
           deriving (Eq, Show)
 
--- | The representation of a leaf type (an element of @Lidar.Layout.leaves@).
-leafOf :: VType -> Either String Leaf
+-- | The leaves of a value in Lean's runtime: those of @Lidar.Layout.leaves@, with a value sum as
+-- its tag and slots. Each leaf has its type, except the tag and slots of a sum.
+leanLeaves :: VType -> Either String [(Leaf, Maybe VType)]
+leanLeaves t = concat <$> mapM leafOf (leaves t)
+
+leafOf :: VType -> Either String [(Leaf, Maybe VType)]
 leafOf t
   = case t of
-      VPtr _ -> Right LObj
-      VCell _ _ -> Right LObj
-      VRaw r | isJust (leanScalar r) -> Right (LScalar r)
-      VReuse{} -> Right LCredit
-      VSum ts | isEnum t -> Right (LScalar (enumRaw (length ts)))
+      VPtr _ -> one LObj
+      VCell _ _ -> one LObj
+      VRaw r | isJust (leanScalar r) -> one (LScalar r)
+      VReuse{} -> one LCredit
+      VSum ts -> do l <- sumLayout ts
+                    return [(x,Nothing) | x <- LScalar (sumTag l) : sumSlots l]
       _ -> Left ("no representation in Lean's runtime for a leaf of type " ++ show t)
+  where one l = Right [(l, Just t)]
+
+-- | The layout of a value sum: its tag, its slots, and for each alternative the slot of each of
+-- its leaves.
+data SumLayout = SumLayout{ sumTag :: Raw, sumSlots :: [Leaf], sumAlts :: [[Int]] }
+
+sumLayout :: [(Con,VType)] -> Either String SumLayout
+sumLayout ts
+  = do alts <- mapM (fmap (map fst) . leanLeaves . snd) ts
+       let kinds = nub (concat alts)
+           count k ls = length (filter (== k) ls)
+           slots = [k | k <- kinds, _ <- [1 .. maximum (map (count k) alts)]]
+           first k = length (takeWhile (/= k) slots)
+           slotsOf ls = [first k + count k (take i ls) | (i,k) <- zip [0..] ls]
+       return (SumLayout (enumRaw (length ts)) slots (map slotsOf alts))
+
+-- | The leaves of the injection into alternative i of a value with the given leaves, after the tag.
+injLeaves :: SumLayout -> Int -> [String] -> [String]
+injLeaves l i es = [maybe (filler k) id (lookup j (zip (sumAlts l !! i) es)) | (j,k) <- zip [0..] (sumSlots l)]
+  where filler k = case k of
+                     LObj -> "lean_box(0)"
+                     LCredit -> "NULL"
+                     LScalar _ -> "0"
+
+-- | The leaves of alternative i, from the leaves of a sum after the tag.
+altLeaves :: SumLayout -> Int -> [String] -> [String]
+altLeaves l i es = map (es !!) (sumAlts l !! i)
 
 -- the scalar of an enumeration with n constructors, as Lean's `toImpureType`
 enumRaw :: Int -> Raw
@@ -72,7 +112,7 @@ leanScalar r
       RFloat32 -> Just ("float", Just 4, "float32")
       _        -> Nothing
 
--- the scalar of a leaf, which `leafOf` only gives for Lean's scalars
+-- the scalar of a leaf, which `leanLeaves` only gives for Lean's scalars
 scalarOf :: Raw -> (String, Maybe Int, String)
 scalarOf r = maybe (error ("Lidar.Lean.CGen.Layout: no scalar in Lean's runtime for " ++ show r)) id (leanScalar r)
 
