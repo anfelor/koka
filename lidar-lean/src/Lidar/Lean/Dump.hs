@@ -104,9 +104,10 @@ data ModInit = ModInit { initPhase :: String, initName :: String, initLean :: St
   deriving (Eq, Show)
 
 -- | How a constant is linked: its C name, @\@[export]@ name, the C name of its @_boxed@ version (for
--- the module's declarations), impure signature (parameters with impure types and borrow flags,
--- and the impure result type), @\@[extern]@ entries, and whether it is @\@[never_extract]@ (its calls
--- are never initialised once for all their uses).
+-- every function with parameters; it exists if `Decls.requiresBoxed`), impure signature
+-- (parameters with impure types and borrow flags, and the impure result type), @\@[extern]@
+-- entries, and whether it is @\@[never_extract]@ (its calls are never initialised once for all
+-- their uses).
 data Link = Link
   { linkCName  :: String
   , linkExport :: Maybe String

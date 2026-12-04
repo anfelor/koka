@@ -39,7 +39,7 @@ import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, c
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE )
 import Lidar.Layout( shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
-import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes )
+import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes, closureMaxArgs, requiresBoxed, closureEntry, entryName )
 import Lidar.Lean.CGen.Layout
 import Lidar.Lean.CGen.Ground( groundDecls, closureInit, cString )
 
@@ -52,6 +52,8 @@ type C = Doc ()
 data Call = Direct      -- ^ a C function or global of that name
           | Standard    -- ^ a C function of the runtime, without the erased arguments
           | Pattern     -- ^ an inline pattern of an @\@[extern]@ entry, with @#i@ for argument i
+          | Entry       -- ^ the C function that Lean's closures of a function point to
+                        --   (`Decls.closureEntry`), which takes objects, the world included
 
 -- | The C name or pattern of a function or value, and its impure signature (parameters and
 -- result) if it is not of this module: calls convert to it.
@@ -83,8 +85,13 @@ targetsOf :: D.Dump -> M.Map Name Target
 targetsOf d
   = M.fromList ([(leanName (D.declName x), linkTarget (isBody x) (D.declLink x)) | x <- D.dumpDecls d]
                 ++ [(leanName (D.constName c), linkTarget False (D.constLink c)) | c <- D.dumpConsts d]
+                ++ [(entryName n, Target e Entry Nothing) | (n,l) <- links d, Just e <- [closureEntry l]]
                 ++ [(leanName n, Target f Standard Nothing) | (n,f) <- runtimeFuns])
   where isBody x = case D.declValue x of { D.Body _ -> True; D.Extern _ -> False }
+
+-- the module's declarations and the constants they use, with their links
+links :: D.Dump -> [(D.Name,D.Link)]
+links d = [(D.declName x, D.declLink x) | x <- D.dumpDecls d] ++ [(D.constName c, D.constLink c) | c <- D.dumpConsts d]
 
 -- the leaf of an impure type, or Nothing for `lcVoid`, which has no representation
 impureLeaf :: D.Type -> Maybe Leaf
@@ -374,6 +381,7 @@ genFun cx f
            if not (all (== [LObj]) (rls : pls))
              then fail ("the function " ++ show f ++ " as a closure")
              else case directFun tgt of
+               _ | Entry <- tgtCall tgt -> staticClosure (tgtName tgt) (length ps)
                Just cf | length own == length ps && length ps <= closureMaxArgs -> staticClosure cf (length ps)
                _ -> do fn <- fresh "lt_fun"
                        xs <- mapM (const (fresh "a")) ps
@@ -401,10 +409,6 @@ staticClosure fn arity
                                         , stClosures = M.insert fn o (stClosures st) })
                        return o
 
--- the largest number of arguments of a closure that `lean_apply_n` passes one by one
-closureMaxArgs :: Int
-closureMaxArgs = 16
-
 -- the parameters of the C function of a closure with these arguments, which are objects, and the
 -- loads of the arguments if they are more than a closure passes one by one, so in an array
 closureParams :: [String] -> ([String],[C])
@@ -419,6 +423,19 @@ closureParams args
 -- globals extracted by `Passes.Closed` can contain lambdas whose former captures are now globals.
 genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G String
 genLam cx ps r e
+  | Call f [] vs <- e, Just tgt@Target{ tgtCall = Entry } <- M.lookup f (cxTargets cx)
+  , let (fixed,rest) = splitAt (length vs - length ps) vs, rest == [Var x | (x,_,_) <- ps]
+  , all isVar fixed  -- constants stay in a lambda's body, so that a closed closure is static
+  = do cs <- forM fixed $ \v -> do ls <- tyOf cx v >>= leavesOf
+                                   es <- genV cx v
+                                   case zip ls es of
+                                     [(LObj,c)] -> return c
+                                     _ -> fail "a closure entry applied to a value that is not an object"
+       if null cs then staticClosure (tgtName tgt) (length vs) else do
+         c <- fresh "clo"
+         return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ tgtName tgt, show (length vs), show (length cs)] ++ ";")
+                           : [call "lean_closure_set" [c, show i, x] ++ ";" | (i,x) <- zip [0 :: Int ..] cs]) c)
+  | otherwise
   = do let caps = S.toList (fvA (Lam ps r e))
        capLeaves <- forM caps $ \x -> do ls <- tyOfName cx x >>= leavesOfTy
                                          return (x,ls)
@@ -439,6 +456,8 @@ genLam cx ps r e
            c <- fresh "clo"
            return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ fn, show arity, show (length fixed)] ++ ";")
                            : [call "lean_closure_set" [c, show i, convert l LObj n] ++ ";" | (i,(l,n)) <- zip [0 :: Int ..] fixed]) c)
+  where
+    isVar v = case v of { Var _ -> True; _ -> False }
 
 ------------------------------------------------------------------------------
 -- Expressions
@@ -734,6 +753,10 @@ genCall cx dest f vs
 -- the C expression of a call, with its arguments (each with its parameter type and its leaves)
 callExpr :: Target -> [(VType,[(Leaf,String)])] -> [Leaf] -> G String
 callExpr tgt args rls
+  | Entry <- tgtCall tgt
+  = do cargs <- mapM entryArg args
+       return (call (tgtName tgt) (if length cargs > closureMaxArgs then ["(lean_object*[]){" ++ intercalate ", " cargs ++ "}"] else cargs))
+  | otherwise
   = case tgtImpure tgt of
       Nothing -> finish (concatMap (map snd . snd) args) id
       Just (ips,ir) | length ips == length args ->
@@ -748,6 +771,12 @@ callExpr tgt args rls
       = case tgtCall tgt of
           Pattern -> return (conv (expand (tgtName tgt) cargs))
           _ -> return (conv (call (tgtName tgt) cargs))
+    -- an argument of a closure entry: an object, and the world for the token
+    entryArg (t,as)
+      = case as of
+          [] | t == VToken -> return world
+          [(LObj,e)] -> return e
+          _ -> fail ("an argument of " ++ tgtName tgt ++ " that is not an object")
     -- an argument at its impure parameter type: none for `lcVoid`, and none for an erased
     -- parameter of a C function of the runtime
     impureArg it as
@@ -828,6 +857,22 @@ prototypes d
             in Just (ctype r ++ " " ++ tgtName tgt ++ "(" ++ intercalate ", " (map ctype kept) ++ ");")
     ctype t = maybe "lean_object*" cType (impureLeaf t)
 
+-- the prototypes of the @_boxed@ versions that the given globals use as closure entries (the
+-- module's own are defined after their uses, by `boxedFn`)
+entryPrototypes :: D.Dump -> S.Set Name -> [C]
+entryPrototypes d used
+  = [p | x <- D.dumpDecls d, Just p <- [proto "LEAN_EXPORT " (D.declName x) (D.declLink x)]]
+    ++ [p | c <- D.dumpConsts d, Just p <- [proto "" (D.constName c) (D.constLink c)]]
+  where
+    proto export n l
+      = do (ips,_) <- D.linkImpure l
+           e <- closureEntry l
+           if S.member (entryName n) used && requiresBoxed l
+             then Just (text (export ++ "lean_object* " ++ e ++ "(" ++ params ips ++ ");"))
+             else Nothing
+    params ips | length ips > closureMaxArgs = "lean_object**"
+               | otherwise = intercalate ", " ["lean_object*" | _ <- ips]
+
 -- | The static values (of the given ones) that stand for results of @IO@ actions: values of a
 -- type whose constructors take the state of the world (@EST.Out@), which `Passes.Closed`
 -- extracted as the state is @𝟙@ in lidar. Lean allocates such a value in every run of an
@@ -848,7 +893,7 @@ beatsOf d prog closed
 boxedFn :: D.Decl -> [C]
 boxedFn x
   = case (D.linkImpure link, D.linkBoxed link) of
-      (Just (ips,ir), Just boxedName) | needsBoxed ips ir
+      (Just (ips,ir), Just boxedName) | requiresBoxed link
         -> let n = length ips
                xs = ["x_" ++ show i | i <- [1..n]]
                (params,loads)
@@ -872,11 +917,6 @@ boxedFn x
   where
     link = D.declLink x
     tgt = linkTarget True link
-    needsBoxed ips ir
-      = (not (null ips) && (isScalar ir || any (\p -> isScalar (D.paramType p) || D.paramBorrow p || impureLeaf (D.paramType p) == Nothing) ips
-                                || D.linkExtern link /= Nothing))
-        || length ips > closureMaxArgs
-    isScalar t = case impureLeaf t of { Just (LScalar _) -> True; _ -> False }
 
 isStandard :: Call -> Bool
 isStandard Standard = True
@@ -1053,6 +1093,7 @@ cgenModule d prog
                             , "#endif" ]
                             ++ prelude
                             ++ prototypes d
+                            ++ entryPrototypes d (S.unions (map (globalsE . defBody) (progDefs prog)))
                             ++ [p | (p,_,_) <- ok]
                             ++ reverse (stLams st)
                             ++ map text gdecls

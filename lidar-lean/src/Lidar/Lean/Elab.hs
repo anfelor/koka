@@ -394,7 +394,9 @@ elabConst action c as
          (_, Just (SigFun _ ps _ r _))
            | length as == length ps -> do (k,vs) <- args as (map snd ps)
                                           return (k, Call (leanName c) [] vs, r)
-           | length as < length ps -> do (k,lam) <- closure (leanName c) ps r as
+           | length as < length ps -> do (k,lam) <- case M.lookup (entryName c) (dSigs ds) of
+                                                      Just (SigFun _ eps _ er _) -> closure (entryName c) eps er as
+                                                      _ -> closure (leanName c) ps r as
                                          return (k, Ret lam, anyT)
            | otherwise -> do (k1,vs) <- args (take (length ps) as) (map snd ps)
                              x <- fresh "r"
@@ -412,7 +414,9 @@ elabConst action c as
 
 -- The partial application of `f` to `as`: a closure that takes the remaining arguments at
 -- `any*`, converts them, calls `f` and converts its result to `any*` (see `resultAny`). That of
--- an action takes the token for the state of the world.
+-- an action takes the token for the state of the world. The closure entry of a constant
+-- (`Decls.closureEntry`) takes and returns `any*`, so its closure only passes the arguments on:
+-- C generation points the closure to the entry, as Lean does.
 closure :: Name -> [(Mode,VType)] -> VType -> [D.Arg] -> E (K,VVal)
 closure f ps r as
   = do let (given,rest) = splitAt (length as) (map snd ps)
@@ -445,11 +449,6 @@ elabLam (D.FunDecl _ _ ps t b)
 -- a closure with parameters and result, as a value of type `any*`
 lambda :: [(Path,Mode,VType)] -> VType -> VExpr -> VVal
 lambda ps r e = Up (Ptr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
-
--- the result type of a closure for a function with result `r`: `any*`, beside the token for
--- an action
-anyResult :: VType -> VType
-anyResult r = maybe anyT (const (withToken anyT)) (unToken r)
 
 -- an expression with type `r` as one with type `anyResult r`
 resultAny :: VType -> VExpr -> E VExpr

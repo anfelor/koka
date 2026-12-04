@@ -33,7 +33,8 @@ Mono types become IR types as follows.
 -}
 module Lidar.Lean.Decls
   ( Decls(..), Kind(..), CtorInfo(..)
-  , declsOf, worldTypes, leanName, irType, funTypes, takesWorld, typeKind, anyT, resultType, rawTypes, rawOfNat, isBuiltinType, objectTypes
+  , declsOf, worldTypes, leanName, irType, funTypes, takesWorld, typeKind, anyT, anyResult, resultType, rawTypes, rawOfNat, isBuiltinType, objectTypes
+  , closureMaxArgs, requiresBoxed, closureEntry, entryName
   ) where
 
 import qualified Data.Map as M
@@ -41,7 +42,7 @@ import qualified Data.Set as S
 import Data.List( sortOn )
 import Data.Maybe( mapMaybe )
 import Lidar
-import Lidar.Types( prodFields, vtInt, vtString, withToken )
+import Lidar.Types( prodFields, vtInt, vtString, withToken, unToken )
 import Lidar.Elab.Representation( sumOf )
 import qualified Lidar.Lean.Dump as D
 
@@ -79,6 +80,49 @@ leanName = newName
 
 anyT :: VType
 anyT = VPtr AAny
+
+-- | The result type of a closure for a function with result @r@: @any*@, beside the token for
+-- an action.
+anyResult :: VType -> VType
+anyResult r = maybe anyT (const (withToken anyT)) (unToken r)
+
+-- | The largest number of arguments of a closure that @lean_apply_n@ passes one by one.
+closureMaxArgs :: Int
+closureMaxArgs = 16
+
+-- | Whether Lean gives a function a @_boxed@ version (`requiresBoxedVersion`): if its impure
+-- signature has a scalar, borrowed or @lcVoid@ parameter or a scalar result, if it is external,
+-- or if it has more parameters than a closure passes one by one.
+requiresBoxed :: D.Link -> Bool
+requiresBoxed l
+  = case D.linkImpure l of
+      Just (ips,ir) -> (not (null ips) && (scalar ir || any param ips || D.linkExtern l /= Nothing))
+                       || length ips > closureMaxArgs
+      Nothing -> False
+  where
+    scalar t = case t of { D.TConst n -> n `elem` map fst rawTypes; _ -> False }
+    param p = scalar (D.paramType p) || D.paramBorrow p || D.paramType p == D.TConst "lcVoid"
+
+-- | The C function that Lean's closures of a function point to (`ExplicitBoxing`): its @_boxed@
+-- version if it has one, else the function itself. It takes every argument as an owned object,
+-- the state of the world included, in an array beyond `closureMaxArgs`, and returns an object.
+-- Nothing if the dump does not name the @_boxed@ version.
+closureEntry :: D.Link -> Maybe String
+closureEntry l
+  = case D.linkImpure l of
+      Just (_:_,_) | requiresBoxed l -> D.linkBoxed l
+                   | otherwise -> Just (D.linkCName l)
+      _ -> Nothing
+
+-- | The name of the closure entry of a function (Lean's name of its @_boxed@ version), whose
+-- signature (`entrySig`) takes and returns @any*@.
+entryName :: D.Name -> Name
+entryName f = leanName (f ++ "._boxed")
+
+-- the signature of the closure entry of a function with the given signature: each parameter and
+-- the result at @any*@, as closures take them, but for the token of an action
+entrySig :: [(Mode,VType)] -> VType -> Sig
+entrySig ps r = SigFun [] [(Owned, if t == VToken then VToken else anyT) | (_,t) <- ps] Owned (anyResult r) (NoFip False)
 
 -- the scalars of Lean's runtime, by the name of their type
 rawTypes :: [(D.Name,Raw)]
@@ -275,7 +319,11 @@ declsOf d
               KRef -> Just (typeDef ctors i)
               KEnum cs -> Just (enumDef (D.indName i) cs)
               _ -> Nothing
-    sigs = M.fromList ([(leanName (D.declName x), signature inds (D.declLink x) (D.declParams x) (D.declType x)) | x <- D.dumpDecls d]
-                       ++ [(leanName (D.constName c), signature inds (D.constLink c) ps t) | c <- D.dumpConsts d, Just (ps,t) <- [constSig c]])
+    funs = [(D.declName x, D.declLink x, signature inds (D.declLink x) (D.declParams x) (D.declType x)) | x <- D.dumpDecls d]
+           ++ [(D.constName c, D.constLink c, signature inds (D.constLink c) ps t) | c <- D.dumpConsts d, Just (ps,t) <- [constSig c]]
+    -- the closure entries of the functions whose impure signature has a parameter for each of theirs
+    entries = [ (entryName n, entrySig ps r) | (n,l,SigFun _ ps _ r _) <- funs, Just _ <- [closureEntry l]
+              , Just (ips,_) <- [D.linkImpure l], length ips == length ps ]
+    sigs = M.fromList ([(leanName n, sig) | (n,_,sig) <- funs] ++ entries)
            `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw r) (NoFip False)) | (n,r) <- uintTypes]
            `M.union` M.fromList [(leanName c, sig) | (c,sig) <- builtinCtorSigs]
