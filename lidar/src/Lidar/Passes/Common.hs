@@ -20,7 +20,7 @@ import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
-import Lidar.Types( Sub, Types(..), inst, mapReuseContents, traverseReuseContents )
+import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
 import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma )
@@ -189,9 +189,9 @@ dropValue trivial fresh scope x t e
           -> do let y = child x SPack
                 u <- fresh
                 -- Keep the continuation outside the existential's scope.
-                -- Fresh types only need to avoid the payload's free variables.
-                let start = minimum (0 : tvs ++ ftv s) - 1
-                    bs = take (length tvs) [start,start-1 ..]
+                -- Use printable IDs and avoid capture by binders in the payload.
+                let used = S.fromList (tvs ++ allTVars s)
+                    bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s' = inst tvs (map AVar bs) s
                 body <- dropValue trivial fresh (M.insert y Nothing scope) y (V s') (Ret UnitV)
                 return (Let u VUnit (reuseChildren scope (Unpack (Var x) bs y body)) e)

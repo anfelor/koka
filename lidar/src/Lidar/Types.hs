@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Lidar.Types( Sub, Types(..), inst, mapReuseContents, traverseReuseContents, collapse
+module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, prodV, prodFields
                           , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
@@ -152,36 +152,55 @@ applyA f ts
       _         -> AApp (-1) ts
 
 ftvV :: VType -> [TVar]
-ftvV t
-  = case t of
-      VPtr a        -> ftvA a
-      VSum ts       -> concatMap (ftvV . snd) ts
-      VProd fs      -> concatMap (ftvV . snd) fs
-      VExists vs b  -> filter (`notElem` vs) (ftvV b)
-      VUnit         -> []
-      VRaw _        -> []
-      VReuse _ _ p  -> maybe [] ftvContents p
-      VCtx _ a b    -> ftvA a ++ ftvA b
-      VCell _ a     -> ftvA a
-      VOrNull b     -> ftvV b
-      VToken        -> []
+ftvV = tvarsV withoutBound
 
 ftvA :: AType -> [TVar]
-ftvA a
+ftvA = tvarsA withoutBound
+
+withoutBound :: [TVar] -> [TVar] -> [TVar]
+withoutBound vs = filter (`notElem` vs)
+
+-- All IDs in a type, including nested binders that could capture a substitution.
+allTVars :: VType -> [TVar]
+allTVars = tvarsV (++)
+
+tvarsV :: ([TVar] -> [TVar] -> [TVar]) -> VType -> [TVar]
+tvarsV bind t
+  = case t of
+      VPtr a        -> varsA a
+      VSum ts       -> concatMap (varsV . snd) ts
+      VProd fs      -> concatMap (varsV . snd) fs
+      VExists vs b  -> bind vs (varsV b)
+      VUnit         -> []
+      VRaw _        -> []
+      VReuse _ _ p  -> maybe [] (tvarsContents bind) p
+      VCtx _ a b    -> varsA a ++ varsA b
+      VCell _ a     -> varsA a
+      VOrNull b     -> varsV b
+      VToken        -> []
+  where
+    varsV = tvarsV bind
+    varsA = tvarsA bind
+
+tvarsA :: ([TVar] -> [TVar] -> [TVar]) -> AType -> [TVar]
+tvarsA bind a
   = case a of
       AVar v        -> [v]
-      AApp v ts     -> v : concatMap ftvA ts
-      ACon _ ts     -> concatMap ftvA ts
+      AApp v ts     -> v : concatMap varsA ts
+      ACon _ ts     -> concatMap varsA ts
       AAny          -> []
       APrim _       -> []
-      ABox t        -> ftvV t
+      ABox t        -> varsV t
       AScalar _     -> []
-      ASum ts       -> concatMap (ftvA . snd) ts
-      AFun ps r     -> concatMap (ftvV . snd) ps ++ ftvV r
-      AForall vs b  -> filter (`notElem` vs) (ftvA b)
-      ALam vs b     -> filter (`notElem` vs) (ftvA b)
-      ALazy l b     -> ftvA l ++ ftvA b
+      ASum ts       -> concatMap (varsA . snd) ts
+      AFun ps r     -> concatMap (varsV . snd) ps ++ varsV r
+      AForall vs b  -> bind vs (varsA b)
+      ALam vs b     -> bind vs (varsA b)
+      ALazy l b     -> varsA l ++ varsA b
       AUnit         -> []
+  where
+    varsV = tvarsV bind
+    varsA = tvarsA bind
 
 isPtr :: VType -> Bool
 isPtr t
@@ -224,14 +243,16 @@ substContents sub (Contents k p t) = Contents k (fmap go p) (substV sub t)
       Up x -> Up (go x)
       _ -> v
 
-ftvContents :: Contents -> [TVar]
-ftvContents (Contents _ p t) = foldMap go p ++ ftvV t
+tvarsContents :: ([TVar] -> [TVar] -> [TVar]) -> Contents -> [TVar]
+tvarsContents bind (Contents _ p t) = foldMap go p ++ varsV t
   where
+    varsV = tvarsV bind
+    varsA = tvarsA bind
     go v = case v of
-      Inj _ s x -> ftvV s ++ go x
+      Inj _ s x -> varsV s ++ go x
       Tuple xs -> concatMap go xs
-      Pack s ts x -> ftvV s ++ concatMap ftvA ts ++ go x
-      TyApp x ts -> go x ++ concatMap ftvA ts
+      Pack s ts x -> varsV s ++ concatMap varsA ts ++ go x
+      TyApp x ts -> go x ++ concatMap varsA ts
       Up x -> go x
       _ -> []
 
