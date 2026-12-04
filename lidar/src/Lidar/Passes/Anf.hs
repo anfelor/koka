@@ -86,6 +86,7 @@ descendTails go expr
       Jump{} -> Just (pure expr)
       Gen{} -> Nothing
       CastEv{} -> Nothing
+      Exceptional{} -> Nothing
       Total{} -> Nothing
       JoinRec{} -> Nothing
       _ | null (subexprs expr) -> Nothing

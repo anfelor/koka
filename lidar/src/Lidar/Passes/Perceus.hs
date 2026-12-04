@@ -54,7 +54,6 @@
   the lazy value under evaluation without duplicating them, as Koka's Parc does. A cell is linear: it is never copied, and a
   dead cell is an error (it must be filled by `memoize`, or freed in the unique branch of a
   test, where it is a credit). So is a token, which is never duplicated or dropped.
-  `[if-yielding]` moves its token, and each branch owns its new token.
 
   A closure captures its free variables, and its body is closed: it holds references to its
   captures and owned parameters, and nothing is used after it. A join point captures the
@@ -433,15 +432,11 @@ percExpr pe live expr
               fmap (JoinRec t ds') <$> percE pe{ peJoins = M.union group (peJoins pe) } live e
       Gen tvs e -> fmap (Gen tvs) <$> percE pe live e
       CastEv u t e -> fmap (CastEv u t) <$> percE pe live e
+      Exceptional e -> fmap Exceptional <$> percE pe live e
       Total k e
         -> do let pe' = bind pe [(k,V VToken)]
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
-      -- the token moves into the test, and each branch owns its new token
-      IfYielding v (k3,e3) (k2,e2)
-        -> do let token k e = Branch (bind pe [(k,V VToken)]) [k] [k] e
-              (u,[e3',e2']) <- branches pe live (usesOf pe (S.toList (fvV v))) [token k3 e3, token k2 e2] []
-              return (u,IfYielding v (k3,e3') (k2,e2'))
       CaseLit v alts def
         -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
               return (u,CaseLit v (zip (map fst alts) es) (last es))

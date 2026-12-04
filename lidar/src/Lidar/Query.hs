@@ -107,8 +107,6 @@ inferExpr env g js expr
                           inferE env (M.insert x (V t) g) js e2
       LetGlob x y tys e -> do t <- globType env y tys
                               inferE env (M.insert x (V t) g) js e
-      IfYielding v (k3,e3) (k2,e2) -> do checkV env g v VToken
-                                         branches env [inferE env (M.insert k3 (V VToken) g) js e3, inferE env (M.insert k2 (V VToken) g) js e2]
       Unreachable _ t -> return t
       Call f tys vs -> do (ps,r) <- funSig env f tys
                           checkArgs env g ps vs
@@ -202,6 +200,7 @@ inferExpr env g js expr
                         [] -> return ()
                       t <- inferE env (M.insert k (V VToken) g) noJoins e
                       maybe (Left ("total region whose body has the type " ++ ppr t ++ " without a token")) return (unToken t)
+      Exceptional e -> inferE env g noJoins e
       CtxCopy c -> do t <- inferV env g c
                       case t of
                         VCtx _ _ _ -> return t

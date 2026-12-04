@@ -300,7 +300,7 @@ elabJoin expr
       C.TypeLam tvs e | not (isValue expr) -> elabGen [typevarId tv | tv <- tvs, tvarStar tv] e (typeOf expr) >>= atResult (typeOf expr)
       _ | Just (e2,e3) <- yieldTest expr
         -> region $ do (kt,k) <- takeToken
-                       kt <$> testYield k (elabTail e3) (elabTail e2)
+                       kt <$> yieldingCase k (\k' -> tokenIn (Just k') (elabTail e3)) (\k' -> tokenIn (Just k') (elabTail e2))
       C.Case [scrut] brs -> elabCase elabTail scrut brs
       C.Var (TName x _) _ | x == nameUnreachable -> Unreachable Nothing <$> result
       _ | Just msg <- impossibleMessage expr -> Unreachable (Just msg) <$> result
@@ -334,7 +334,7 @@ atResult tp e = do t <- vt tp
                    coerceExpr t r e
 
 -- Koka's test for a yield, `match yielding() { True -> e₃; False -> e₂ }`: `e₂` and `e₃`. It is
--- an `[if-yielding]` on the current token (`testYield`).
+-- elaborated as a call of `yielding` on the current token (`yieldingCase`).
 yieldTest :: C.Expr -> Maybe (C.Expr,C.Expr)
 yieldTest expr
   = case expr of
@@ -347,8 +347,8 @@ yieldTest expr
 
 -- The parts of a context under construction are not bound: their uses become parts of the
 -- `ctx` value (see `elabCtx`). Koka's test for a yield after `val x = e₁` (whose yielding
--- branch does not use `x`) is an `[if-yielding]` that extracts `x` (`letYield`), if `e₁` may be
--- the dummy; otherwise it tests a yield of an earlier call (as in `val y = f(); evv-set(w);
+-- branch does not use `x`) is a test (`yieldingCase`) that extracts `x` (`letYield`), if `e₁`
+-- may be the dummy; otherwise it tests a yield of an earlier call (as in `val y = f(); evv-set(w);
 -- if yielding() …`), and is elaborated where it occurs (`yieldTest`).
 -- The body is elaborated by `tl`, as are both branches of the test.
 elabLet :: (C.Expr -> E VExpr) -> C.Def -> C.Expr -> E VExpr
@@ -387,7 +387,7 @@ elabLet tl def body
     ownField _ _ = Nothing
 
 -- `val x = e₁` followed by a test for a yield: the result `r : t? ⊗ KCtx` of `e₁` is tested on
--- its token `r.1` (`[if-yielding]`), and the non-yielding branch extracts `x` from `r.0`
+-- its token `r.1` (`yieldingCase`), and the non-yielding branch extracts `x` from `r.0`
 -- (`[is-null]`). Each branch continues with its new token. Where `e₁` is a call whose result
 -- is coerced and tested itself, that test is the only one (`elabTested`). The branches are
 -- elaborated by `tl`.
@@ -420,16 +420,6 @@ elabTested expr test
            -> elabCall (\always from to e -> coerceTested always from to e test) g args
          _ -> do e <- elabTail expr
                  coerceTested False r r e test
-
--- `[if-yielding]` on the token `k`, with the yielding branch `m3` and the other branch `m2`,
--- each of which continues with its new token
-testYield :: VVal -> E VExpr -> E VExpr -> E VExpr
-testYield k m3 m2
-  = IfYielding k <$> branch m3 <*> branch m2
-  where
-    branch m = do k' <- fresh "k"
-                  e <- tokenIn (Just k') m
-                  return (k',e)
 
 -- `let x : t = e in □`, and the type of x. In a token-threaded expression, an `e` that calls
 -- something that takes a token (`usesToken`) is elaborated at `t ⊗ KCtx`, whose token is the

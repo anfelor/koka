@@ -36,7 +36,6 @@
   - the allocation moves before the calls of `e` (`map` without TRMC, for example, allocates
     on the way down);
   - the copy writes the fields that `e` then overwrites;
-  - a cold path on which an effect yields may free the block that it just allocated.
 
   If no allocation keeps a field of `z` (`keepsField`), the copy preserves nothing: the shared
   branch fills the credit with a fresh block with the header of `z` instead (`[alloc-ru]`), and
@@ -54,7 +53,7 @@ import Control.Monad.State
 import Lidar.Syntax
 import Lidar.Types( collapse )
 import Lidar.Traversal( child, descendA, descendAll, descendE, descendV, fvE, fvV )
-import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump, yieldingAlts )
+import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump )
 
 type C a = State NameSupply a
 
@@ -67,14 +66,14 @@ fillE expr
   = case expr of
       Join j tvs ps e (IsUnique z u s)
         | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VReuse MaybeEmpty n p)) <- zip [0 :: Int ..] ps, describes z p]
-        , consumed False r e
+        , consumed r e
         -> do c <- state (freshPathFrom "fc")
               let (t,fill) = filled z r n p e c
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IsUnique z <$> fillE u <*> (fill <$> fillE s'))
       Let r (VReuse MaybeEmpty n p) (IsUnique z u (Drop z' (Ret (NoReuse _ _)))) e
-        | z' == z, describes z p, consumed False r e
+        | z' == z, describes z p, consumed r e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
               let (t,fill) = filled z r n p e c
@@ -118,30 +117,28 @@ keepsField z r = any keeps . allocsE
                   BoxAt r' v | r' == r -> v : allocsV v
                   _ -> getConst (descendA (const (Const [])) (Const . allocsA) (Const . allocsV) a)
 
--- Lean's `consumed`: every path consumes the credit directly, by an allocation in it or (if
--- `freeing`) a `free`, and not by passing it on to a join point, function or result. Unlike in
--- Lean, a jump to a join point whose body consumes the credit (which it captures) consumes it too,
--- as the body runs at most once, and only by a jump. The paths on which an effect yields may
--- always free it.
-consumed :: Bool -> Path -> VExpr -> Bool
+-- Lean's `consumed`: every path consumes the credit directly, by an allocation in it, and not by
+-- a `free` or by passing it on to a join point, function or result. Unlike in Lean, a jump to a
+-- join point whose body consumes the credit (which it captures) consumes it too, as the body
+-- runs at most once, and only by a jump.
+consumed :: Path -> VExpr -> Bool
 consumed = go S.empty
   where
     -- `js`: the join points in scope whose bodies consume the credit
-    go js freeing r expr
+    go js r expr
       = case expr of
-          _ | Just (e,ey) <- yieldingAlts expr -> go js freeing r e && go js True r ey
-          Free r' e -> if r' == r then freeing else go js freeing r e
-          Let _ _ e1 e2 | isStatement e1 -> if mentions e1 then direct e1 else go js freeing r e2
-                        | otherwise -> not (mentions e1) && go js freeing r e2
-          Join k _ _ e1 e2 | mentions e1 -> go js freeing r e1 && go (S.insert k js) freeing r e2
-                           | otherwise -> go js freeing r e2
-          JoinRec _ ds e | any (mentions . joinBody) ds -> all (go js freeing r . joinBody) ds && go (S.union (S.fromList (map joinName ds)) js) freeing r e
-                         | otherwise -> go js freeing r e
+          Free r' e -> r' /= r && go js r e
+          Let _ _ e1 e2 | isStatement e1 -> if mentions e1 then direct e1 else go js r e2
+                        | otherwise -> not (mentions e1) && go js r e2
+          Join k _ _ e1 e2 | mentions e1 -> go js r e1 && go (S.insert k js) r e2
+                           | otherwise -> go js r e2
+          JoinRec _ ds e | any (mentions . joinBody) ds -> all (go js r . joinBody) ds && go (S.union (S.fromList (map joinName ds)) js) r e
+                         | otherwise -> go js r e
           IfFull r' _ _ | r' == r -> False
           Jump k _ vs | S.member k js -> not (any (varIn r) vs)
           _ | isStatement expr -> direct expr
           _ -> getAll (getConst (descendE (const (Const (All True))) (\v -> Const (All (not (S.member r (fvV v)))))
-                                         (\_ e -> Const (All (go js freeing r e))) expr))
+                                         (\_ e -> Const (All (go js r e))) expr))
       where
         mentions e = S.member r (fvE e)
         direct stmt = let vs = statementValues stmt

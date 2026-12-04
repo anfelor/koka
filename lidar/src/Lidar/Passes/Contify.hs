@@ -71,6 +71,7 @@ tailOnly f e = occurs e && tails e
           Let x _ e1 e2 -> not (occurs e1) && (x == f || tails e2)
           Gen{} -> not (occurs b)
           CastEv{} -> not (occurs b)
+          Exceptional{} -> not (occurs b)
           Total{} -> not (occurs b)
           Join _ _ ps e1 e2 -> bodyOk ps e1 && tails e2
           JoinRec _ ds e2 -> all (\(JoinDef _ _ ps e1) -> bodyOk ps e1) ds && tails e2

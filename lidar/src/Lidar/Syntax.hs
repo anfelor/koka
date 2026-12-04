@@ -91,15 +91,23 @@
     value and sets a global flag. The dummy is the *null* of its type (see `V?` below): every
     pointer is Koka's shared `box-any`, the tags of sums and enums are all ones, and raw
     values are garbage. A function that may yield returns `W? ⊗ KCtx`, and the dummy is
-    `ret (null, k)`. `[if-yielding]` tests the flag on the token (see "The effect token"
-    below), and `[is-null]` extracts a W from a `W?`, so a missing or misplaced flag test is a
-    semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]` that
-    removes a `?`). There is no subtyping: elaboration converts between W and `W?` with
-    `[some]`, `[cast-ev]` or by eta-expansion. A result that may be the dummy has a `?` at the
-    top of its type (beside the token, `Types.yields`). Passes know nothing about the flag:
-    `[if-yielding]` is an opaque branch on the token, which they may move code into like any
-    branch, but never add, remove or decide. Elaboration tests, or casts, a result that may
-    be the dummy where it binds it; that is its own discipline, and no pass relies on it.
+    `ret (null, k)`. The flag is read by an external that takes and returns the token (see
+    "The effect token" below), and a `case` on its result is an ordinary branch; `[is-null]`
+    extracts a W from a `W?`. So a missing or misplaced flag test is a semantic error, never a
+    memory-safety one (apart from the unchecked `[cast-ev]` that removes a `?`). There is no
+    subtyping: elaboration converts between W and `W?` with `[some]`, `[cast-ev]` or by
+    eta-expansion. A result that may be the dummy has a `?` at the top of its type (beside the
+    token, `Types.yields`). Passes know nothing about the flag. Elaboration tests a result
+    that may be the dummy where it binds it, as
+
+      let r = e₁ in let r₀ = r.0 in let k = r.1 in
+      let p : bool ⊗ KCtx = yielding(k) in let b = p.0 in let k' = p.1 in
+      case b of { True -> exceptional e₃; False -> is-null r₀ of { null -> unreachable; y -> e₂ } }
+
+    or casts it; that is its own discipline, and no pass relies on it. The flag is clear in
+    e₂, so r₀ is not null unless Koka's invariant "the flag is set iff the result is null" is
+    broken. The yielding branch e₃ passes on the dummy as `ret (null, k')`, or extends the
+    continuation; it is `[exceptional]`, as `fip` functions are only `fip` if no effect yields.
 
   Nullable values
 
@@ -116,13 +124,12 @@
     and returns it as the last field of its result: `(V̄, KCtx) -> W? ⊗ KCtx` if it may yield,
     and `(V̄, KCtx) -> W ⊗ KCtx` otherwise. The token stands for the state of the world,
     including the yield flag. It is linear (never duplicated or dropped, never in a heap block,
-    under `?` or in a closure capture), so passes can neither drop nor reorder effectful calls
-    or the tests of the flag (`[if-yielding]` consumes the token and gives a new one in both
-    branches). It has no runtime representation: its layout is that of 𝟙, and code
-    generation leaves out token parameters and arguments. Total and `div` code has no token;
-    where it calls a function that needs one (an effect-polymorphic function at a total
-    instance, a handler, a local variable), the code is a `[total]` region, which makes a
-    token and drops the token of its result.
+    under `?` or in a closure capture), so passes can neither drop nor reorder effectful calls,
+    including the external that reads the yield flag. It has no runtime representation: its
+    layout is that of 𝟙, and code generation leaves out token parameters and arguments.
+    Total and `div` code has no token; where it calls a function that needs one (an
+    effect-polymorphic function at a total instance, a handler, a local variable), the code
+    is a `[total]` region, which makes a token and drops the token of its result.
 -}
 module Lidar.Syntax where
 
@@ -216,8 +223,7 @@ data Side = Whnf | Delay
 --   locked location), represented by the block pointer. Its contents were taken out by
 --   `[lock]`, and other references must see a τ once `[memoize]` fills it. Cells are linear:
 --   never duplicated or dropped, but consumed by `[memoize]`, `[if-unique-cell]`, or a call or
---   jump with a cell parameter. They never occur inside another type or a closure, and are
---   never live across `[if-yielding]`. A `cell_n` can be used where `cell_m` is expected if m ≤ n.
+--   jump with a cell parameter. They never occur inside another type or a closure. A `cell_n` can be used where `cell_m` is expected if m ≤ n.
 -- - `V?` is a `V` or its null, the dummy value of an effect yield (see "Nullable values"
 --   above), with the layout of `V`.
 -- - `KCtx` is the effect token (see "The effect token" above), with the layout of `𝟙`. Like a
@@ -852,24 +858,6 @@ data VExpr
   -- never dropped).
   | IsNull VVal VExpr (Path,VExpr)
 
-  --   Γ₁ ⊢ k : KCtx    Γ₂, k₃ : KCtx | J ⊢ e₃ : W    Γ₂, k₂ : KCtx | J ⊢ e₂ : W
-  --  ────────────────────────────────────────────────────────────────────────── [if-yielding]
-  --   Γ₁, Γ₂ | J ⊢ if-yielding k of { yield k₃ -> e₃; k₂ -> e₂ } : W
-  --
-  -- Koka's monadic bind (`if yielding() then e₃ else e₂`): tests the yield flag, which is part
-  -- of the state that the token stands for, so the test consumes the token and gives a new
-  -- one in each branch. To passes the test is an opaque branch: they can neither drop,
-  -- add nor decide it, nor move it past an effectful call.
-  -- The binders are roots, and no cell is live in e₂ or e₃. Elaboration tests the result
-  -- `r : W? ⊗ KCtx` of a call as
-  --
-  --   let r = e₁ in let r₀ = r.0 in let k = r.1 in
-  --   if-yielding k of { yield k₃ -> e₃; k₂ -> is-null r₀ of { null -> unreachable; y -> e₂ } }
-  --
-  -- The flag is clear in e₂, so r₀ is not null unless Koka's invariant "the flag is set iff
-  -- the result is null" is broken. The yielding branch passes on the dummy as `ret (null, k₃)`.
-  | IfYielding VVal (Path,VExpr) (Path,VExpr)
-
   --   Γ₁ ⊢ v :^ raw    type(lᵢ) = raw    Γ₂ ⊢ eᵢ : W    Γ₂ ⊢ e : W
   --  ──────────────────────────────────────────────────────────────── [case-lit]
   --   Γ₁, Γ₂ ⊢ case v of { lᵢ -> eᵢ; _ -> e } : W
@@ -895,6 +883,15 @@ data VExpr
   -- computation that may yield under a type abstraction, `Elab.FromCore.elabGen`). The paper's `[gen]` on a value `v : A` is
   -- `gen ā. ret (ptr v)`.
   | Gen [TVar] VExpr
+
+  --   Γ | ∅ ⊢ e : W
+  --  ──────────────────────────────── [exceptional]
+  --   Γ | J ⊢ exceptional e : W
+  --
+  -- A path that is outside the guarantees of `fip` and `fbip` functions, such as the yielding
+  -- branch of a flag test: `CheckFip` does not check a path that reaches it (as one that ends
+  -- in `unreachable`). Code generation emits e.
+  | Exceptional VExpr
 
   --       Γ ⊢ e : W                             Γ ⊢ e : W
   --  ─────────────────────────── [drop]   ───────────────────────────────── [drop-ctx]

@@ -39,10 +39,10 @@
     may recurse.
 
   As in the frontend, `int` is assumed small (it is neither shared nor freed), and literals,
-  scalars and globals are not counted. The frontend checks a function before its monadic
-  translation, so the paths on which an effect yields (`[if-yielding]`) are not taken either;
-  the evidence operations that open effects are `fip` externs. Neither are paths that
-  end in `unreachable`.
+  scalars and globals are not counted. The evidence operations that open effects are `fip`
+  externs. Paths that end in `unreachable` are not taken, and neither are those that reach
+  `exceptional` (such as those on which an effect yields: the frontend checks a function
+  before its monadic translation), whose calls do not count for recursion either.
 -}
 module Lidar.Passes.CheckFip( checkFip ) where
 
@@ -103,7 +103,7 @@ checkFip :: Program -> [String]
 checkFip prog
   = concat [checkDef d fip | d@DefFun{} <- progDefs prog, let fip = fipOf (progSigs prog) (defName d), not (isFipTop fip)]
   where
-    groups = recGroups (globalsE . unyielding) prog
+    groups = recGroups (globalsE . unexceptional) prog
     checkDef d fip
       = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [x | (x,Borrowed,_) <- defArgs d]
             fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty
@@ -112,12 +112,12 @@ checkFip prog
              Right ((cost,_),st) -> map label (nub (fsMsgs st) ++ allocMsg fip cost)
              Left err -> [label ("internal: " ++ err)]
 
--- an expression without the paths on which an effect yields, which are not checked
-unyielding :: VExpr -> VExpr
-unyielding expr
+-- an expression without its exceptional paths, which are not checked
+unexceptional :: VExpr -> VExpr
+unexceptional expr
   = case expr of
-      IfYielding _ _ (_,e) -> unyielding e
-      _ -> runIdentity (descendAll (\_ e -> Identity (unyielding e)) expr)
+      Exceptional _ -> Exceptional (Ret UnitV)
+      _ -> runIdentity (descendAll (\_ e -> Identity (unexceptional e)) expr)
 
 allocMsg :: Fip -> Cost -> [String]
 allocMsg fip cost
@@ -233,8 +233,6 @@ fipE expr
 fipE expr
   = case expr of
       Ret v -> (,) <$> fipV v <*> fullV v
-      -- the yielding branch is not taken
-      IfYielding _ _ (k,e2) -> bind [(k,V VToken)] (fipE e2)
       Let x t e1 e2
         -> do (c1,full) <- fipE e1
               (c2,full') <- bind [(x,V t)] (withFull [x | full] (fipE e2))
@@ -321,6 +319,7 @@ fipE expr
               (c,full) <- jump j vs
               return (mconcat cs <> c,full)
       Unreachable _ _ -> return (mempty,False)
+      Exceptional _ -> return (mempty,False)
       -- the operations on contexts cost what their operands do, and memoization writes over the
       -- block of its cell: it neither allocates nor frees
       Append c d -> operands [c,d]
@@ -344,11 +343,13 @@ fipE expr
 alivePaths :: F (VExpr -> Bool)
 alivePaths = asks (\fe -> not . fails (fFailing fe))
 
--- every path of an expression ends in `unreachable`, given the join points whose bodies fail
+-- every path of an expression ends in `unreachable` or reaches `exceptional`, given the join
+-- points whose bodies fail
 fails :: S.Set Name -> VExpr -> Bool
 fails failing expr
   = case expr of
       Unreachable _ _ -> True
+      Exceptional _ -> True
       Jump j _ _ -> S.member j failing
       Let _ _ e1 e2 -> fails failing e1 || fails failing e2
       Join j _ _ e1 e2 -> fails (if fails failing e1 then S.insert j failing else failing) e2

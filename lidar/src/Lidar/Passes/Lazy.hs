@@ -136,8 +136,6 @@ cellE cs expr
          Let x t e1 e2
            -> let (cs1,cs2) = M.partitionWithKey (\c _ -> S.member c (fvE e1)) cs
               in Let x t <$> cellE cs1 e1 <*> cellE cs2 e2
-         IfYielding v (k3,e3) (k2,e2)
-           -> IfYielding v <$> ((,) k3 <$> cellE M.empty e3) <*> ((,) k2 <$> cellE M.empty e2)
          -- a cell or locked value that the join point captures becomes a parameter, which its
          -- jumps pass on
          Join j tvs ps e1 e2

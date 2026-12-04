@@ -236,6 +236,7 @@ tailCallsM f = go
           Let x t e1 e2 -> Let x t e1 <$> go e2
           Gen _ _ -> pure expr
           CastEv{} -> pure expr
+          Exceptional{} -> pure expr
           Total{} -> pure expr
           JoinRec t ds e -> JoinRec t ds <$> go e
           _ -> descendE pure pure (\_ e -> go e) expr

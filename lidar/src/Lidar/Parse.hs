@@ -522,7 +522,6 @@ exprP
       , kw "split" >> splitP
       , kw "if-whnf" >> ifWhnfP
       , kw "is-null" >> isNullP
-      , kw "if-yielding" >> ifYieldingP
       , kw "dup" >> (Dup <$> option 1 (bracketsP dupCountP) <*> localP <* sym ";" <*> exprP)
       , kw "drop" >> (Drop <$> localP <* sym ";" <*> exprP)
       , kw "free" >> (Free <$> localP <* sym ";" <*> exprP)
@@ -536,6 +535,7 @@ exprP
       , kw "memoize" >> memoizeP
       , kw "gen" >> (do vs <- many1 tvarP; sym "."; Gen vs <$> exprP)
       , kw "total" >> (do k <- pathP >>= rootBinder; sym "."; Total k <$> exprP)
+      , kw "exceptional" >> (Exceptional <$> exprP)
       , headP ]
 
 -- calls, applications, and plugging and appending contexts
@@ -666,12 +666,6 @@ isNullP = do v <- valP; kw "of"
              kw "null"; sym "->"; n <- exprP
              raw <- pathP; sym "->"; x <- childBinder v (const SSome) raw
              IsNull v n . (,) x <$> exprP
-
-ifYieldingP :: P VExpr
-ifYieldingP = do v <- valP; kw "of"
-                 kw "yield"; k3 <- pathP >>= rootBinder; sym "->"; e3 <- exprP
-                 k2 <- pathP >>= rootBinder; sym "->"; e2 <- exprP
-                 return (IfYielding v (k3,e3) (k2,e2))
 
 ifWhnfP :: P VExpr
 ifWhnfP = do z <- localP; kw "of"

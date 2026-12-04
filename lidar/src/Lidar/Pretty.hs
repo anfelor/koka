@@ -70,7 +70,7 @@ reserved s = null s || "(" `isPrefixOf` s || s `elem` keywords || "box@" `isPref
     numbered p = p `isPrefixOf` s && not (null (drop (length p) s)) && all isDigit (drop (length p) s)
     keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop free"
                       ++ " if-unique if-full then else join rec and jump fn gen forall exists unreachable"
-                      ++ " cast cast-ev total memoize ctx ctx-copy hole some null is-null if-yielding yield up down lock @ @copy _"
+                      ++ " cast cast-ev total exceptional memoize ctx ctx-copy hole some null is-null up down lock @ @copy _"
                       ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I KCtx NaN Infinity"
                       ++ " char ssize_t intptr_t float64 float32 int64 int32 int16 int8 uint8")
 
@@ -321,7 +321,6 @@ prettyExpr pp expr
       Unbox v x e -> letIn emptyDoc ("box" <+> pp x) (pp v) e
       Unscalar v x e -> letIn emptyDoc ("scalar" <+> pp x) (pp v) e
       IsNull v n (x,e) -> caseOf "is-null" (prettyVal pp v) [("null", n), (pp x, e)]
-      IfYielding v (k3,e3) (k2,e2) -> caseOf "if-yielding" (prettyVal pp v) [("yield" <+> pp k3, e3), (pp k2, e2)]
       Unpack v vs x e -> letIn emptyDoc ("pack" <> brackets (commaSep (map tv vs)) <+> pp x) (prettyVal pp v) e
       CaseLit v alts def -> caseOf "case" (prettyVal pp v) ([(prettyLit l, e) | (l,e) <- alts] ++ [("_", def)])
       Dup n x e -> stmt (("dup" <> (if n == 1 then emptyDoc else brackets (pretty n))) <+> pp x) e
@@ -348,6 +347,7 @@ prettyExpr pp expr
       Memoize c d k v -> "memoize" <+> atomVal pp c <+> parens (side d <+> parens ("inj" <> pretty k <+> atomVal pp v))
       Gen vs e -> "gen" <+> hsep (map tv vs) <> "." <+> align (prettyExpr pp e)
       Total k e -> "total" <+> pp k <> "." <+> align (prettyExpr pp e)
+      Exceptional e -> "exceptional" <+> align (prettyExpr pp e)
       CaseOpen v alts def -> caseOf "case" (pp v) ([(nm c <> parens (commaSep (map pp xs)), e) | (c,xs,e) <- alts] ++ [("_", def)])
   where
     -- `let` with a mode, followed by the body on the next line

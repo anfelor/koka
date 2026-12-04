@@ -215,14 +215,6 @@ dropValue trivial fresh scope x t e
 projectAll :: Scope -> Path -> [(Path,Int,VType)] -> VExpr -> VExpr
 projectAll scope x fields body = foldr (\(y,i,_) e -> reuseChildren scope (Proj (Var x) i y e)) body fields
 
--- An `[if-yielding]` as the branch that is taken if no effect yields, and its yielding branch,
--- which is cold.
-yieldingAlts :: VExpr -> Maybe (VExpr,VExpr)
-yieldingAlts expr
-  = case expr of
-      IfYielding _ (_,e3) (_,e2) -> Just (e2,e3)
-      _ -> Nothing
-
 -- the bodies of the alternatives of a `CaseV`, by index
 altBodies :: [(Int,Path,VExpr)] -> [VExpr]
 altBodies alts = [e | (_,_,e) <- sortOn (\(i,_,_) -> i) alts]
@@ -305,7 +297,6 @@ unwrap val ty expr
       LetGlob x g ts e -> LetGlob x g ts <$> go e
       Join j tvs ps e1 e2 -> Join j tvs ps <$> go e1 <*> go e2
       CaseLit v alts def -> CaseLit v <$> traverse (traverse go) alts <*> go def
-      IfYielding v (k3,e3) (k2,e2) -> (\e3' e2' -> IfYielding v (k3,e3') (k2,e2')) <$> go e3 <*> go e2
       _ | Just ds <- destructAOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
         | Just ds <- destructVOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
         | otherwise -> Nothing
@@ -608,7 +599,6 @@ subGammas env g expr
       Let x t _ _ -> return [g, M.insert x (V t) g]
       LetGlob x y ts _ -> do t <- globType env y ts
                              return [M.insert x (V t) g]
-      IfYielding _ (k3,_) (k2,_) -> return [M.insert k3 (V VToken) g, M.insert k2 (V VToken) g]
       Total k _ -> return [M.insert k (V VToken) g]
       Gen _ _ -> return [M.filter (not . tokenTy) g]
       Join _ _ ps _ _ -> return [bindAll [(x,V t) | (x,_,t) <- ps] g, g]

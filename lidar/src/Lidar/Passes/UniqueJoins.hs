@@ -97,6 +97,7 @@ tails expr
       App{} -> [FOther]
       Gen{} -> [FOther]
       CastEv{} -> [FOther]
+      Exceptional{} -> [FOther]
       Total{} -> [FOther]
       _ -> getConst (descendE (const (Const [])) (const (Const [])) (\_ e -> Const (tails e)) expr)
 

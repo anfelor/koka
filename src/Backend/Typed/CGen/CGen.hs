@@ -851,11 +851,6 @@ genE cx dest expr
                           _ -> cx
               s2 <- genE (bindVar cx' x (V t)) dest e2
               return (s1 ++ s2)
-      -- the tokens are units (`erased`)
-      IfYielding _ (k3,e3) (k2,e2)
-        -> do s3 <- genE (bindVar cx k3 (V VToken)) dest e3
-              s2 <- genE (bindVar cx k2 (V VToken)) dest e2
-              return [ifChain [("kk_yielding(_ctx)",unitLocal k3 : s3)] (unitLocal k2 : s2)]
       Unreachable Nothing _ -> return ["kt_unreachable();"]
       Unreachable (Just msg) _ -> return ["kt_unreachable_msg(" <.> text (fst (cstring msg)) <.> ");"]
       Drop x e
@@ -919,6 +914,7 @@ genE cx dest expr
       Gen _ e -> genE cx dest e
       -- a no-op, as `?` and tokens have no representation of their own
       CastEv _ _ e -> genE cx dest e
+      Exceptional e -> genE cx dest e
       -- the token is a unit (`erased`), so the result of e has the layout of the result
       Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V VToken)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2

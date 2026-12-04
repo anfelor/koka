@@ -150,9 +150,6 @@ ruE expr
         -> do env <- asks reEnv
               t <- liftE (globType env g ts)
               LetGlob x g ts <$> bind [(x,V t)] (ruE e)
-      IfYielding v (k3,e3) (k2,e2)
-        -> do es <- branches [([(k3,V VToken)],e3),([(k2,V VToken)],e2)]
-              return (IfYielding v (k3,es !! 0) (k2,es !! 1))
       Join j [] [] e (IsUnique z u@(UnboxRu z' _) s)
         | z == z', Just u' <- passFreed j (child z SCredit) u, sharedJump j z s
         -> do g <- asks reGamma
@@ -246,6 +243,7 @@ ruE expr
       Plug{} -> plain
       CtxCopy{} -> plain
       CastEv{} -> plain
+      Exceptional{} -> plain
       Total k e -> Total k <$> bind [(k,V VToken)] (ruE e)
       Memoize{} -> plain
       Dup n x e -> Dup n x <$> ruE e

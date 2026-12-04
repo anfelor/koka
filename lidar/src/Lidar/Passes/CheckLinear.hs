@@ -49,12 +49,10 @@
   scope). `CopyRu` only reads the block of `z` and binds a copy of it as a new root. `Lock`
   is checked like `UnboxRu`, but needs an owned box, and its block is a cell. A cell is
   linear: it is owned and not trivial, so it must be consumed (as `Check` rejects a dup or a
-  drop of it, by `memoize`, a uniqueness test or a call or jump), and it must not be live
-  across an `[if-yielding]`, whose yielding branch could not consume it. A token is linear
-  too, and `[if-yielding]` consumes it. An owned variable is unique in the
-  first branch of `IsUnique`; unique parameters and a `let` whose bound
-  expression has a unique result are unique too, and so are the binders that are the pointer
-  of a unique variable (`key`). An expression has a unique result (its result mode `q`, which
+  drop of it, by `memoize`, a uniqueness test or a call or jump). A token is linear too.
+  An owned variable is unique in the first branch of `IsUnique`; unique parameters and a
+  `let` whose bound expression has a unique result are unique too, and so are the binders
+  that are the pointer of a unique variable (`key`). An expression has a unique result (its result mode `q`, which
   follows the join points in scope) if it returns a unique value (a unique variable or a fresh
   context), appends or copies a context, calls a function with a unique result, or is
   `ret (pure null)`, in every tail position (the dummy is unique enough).
@@ -601,13 +599,6 @@ checkE env g js q expr
         -> do t <- liftE (globType env y ts)
               modify (\tr -> tr{ chPersistent = S.insert r (chPersistent tr) })
               roots env Borrowed [(x,V t)] (checkE env (M.insert x (V t) g) js q e)
-      -- the test consumes the token, and each branch has a new one
-      IfYielding v (k3,e3) (k2,e2)
-        -> do notLiveAcrossYield g [e2,e3]
-              let branchE (k,e) = leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (V VToken) g) js q e)
-              us <- mapM branchE [(k3,e3),(k2,e2)]
-              u <- ownedV env g v
-              andThen u =<< branches us
       -- control never gets here, so every reference counts as consumed
       Unreachable _ _ -> return noUse{ uDiverges = True }
       Call f _ vs -> do when (q == Unique && resultMode env f /= Unique)
@@ -689,6 +680,7 @@ checkE env g js q expr
       CtxCopy c -> ownedV env g c
       CastEv _ _ e -> ownedResult expr >> checkE env g M.empty Owned e
       -- the region makes its token, which its body consumes
+      Exceptional e -> checkE env g M.empty q e
       Total k e -> do ownedResult expr
                       leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (V VToken) g) M.empty Owned e)
       Plug c v -> ownedResult expr >> uses [uniqueV env g c, ownedV env g v]
@@ -722,13 +714,6 @@ checkE env g js q expr
            return (if S.member k (uUnique u) then [(x,Unique)]
                    else if null consumed then [(x,Borrowed)]
                    else concat [replicate n (p,Owned) | (p,n) <- consumed])
-
--- No cell is live after a test of the yield flag in any of the expressions `es`.
-notLiveAcrossYield :: Gamma -> [VExpr] -> L ()
-notLiveAcrossYield g es
-  = case [y | y <- S.toList (S.unions (map fvE es)), Just (V VCell{}) <- [M.lookup y g]] of
-      (y:_) -> fail ("cell live across a yield: " ++ show y)
-      [] -> return ()
 
 -- The binders of a destructuring of a variable are its children, which the scrutinee only reads.
 -- The binders of a destructuring of another value are new borrowed roots. In the null branch

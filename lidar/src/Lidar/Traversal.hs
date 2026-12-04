@@ -100,8 +100,8 @@ hasRegion expr
 
 -- Like `descendE`, but each binder comes with its steps from the scrutinee, and `fb` gives new
 -- binders for a subexpression. The binders of a `let`, a dup, a join point, the credit of
--- `[unbox-ru]` and `[copy-ru]`, the cell of `[lock]` and the tokens of `[if-yielding]` and
--- `[total]` have no steps, and neither has that of `[unscalar]`, which copies the contents of
+-- `[unbox-ru]` and `[copy-ru]`, the cell of `[lock]` and the token of `[total]` have no
+-- steps, and neither has that of `[unscalar]`, which copies the contents of
 -- a scalar.
 descendB :: Applicative f => (Path -> f Path) -> (VVal -> f VVal) -> ([(Path,[Step])] -> VExpr -> f ([Path],VExpr)) -> VExpr -> f VExpr
 descendB fn fv fb expr
@@ -125,7 +125,6 @@ descendB fn fv fb expr
       Unscalar v x e        -> (\v' (x',e') -> Unscalar v' x' e') <$> fn v <*> one x [] e
       Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> fv v <*> one x [SPack] e
       IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> fv v <*> plain n <*> one x [SSome] e
-      IfYielding v (k3,e3) (k2,e2) -> IfYielding <$> fv v <*> one k3 [] e3 <*> one k2 [] e2
       CaseLit v alts def    -> CaseLit <$> fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
       CaseOpen v alts def -> CaseOpen <$> fn v <*> traverse (\(c,xs,e) -> (\(xs',e') -> (c,xs',e')) <$> fb (zip xs (openSteps c xs)) e) alts
                                           <*> plain def
@@ -147,6 +146,7 @@ descendB fn fv fb expr
       CtxCopy c             -> CtxCopy <$> fv c
       CastEv u t e          -> CastEv u t <$> plain e
       Total k e             -> uncurry Total <$> one k [] e
+      Exceptional e         -> Exceptional <$> plain e
       Memoize c d k v       -> Memoize <$> fv c <*> pure d <*> pure k <*> fv v
   where
     plain e = snd <$> fb [] e
@@ -387,7 +387,6 @@ destructAOf expr
       Ret{} -> Nothing
       Let{} -> Nothing
       LetGlob{} -> Nothing
-      IfYielding{} -> Nothing
       Unreachable{} -> Nothing
       Call{} -> Nothing
       App{} -> Nothing
@@ -410,6 +409,7 @@ destructAOf expr
       CtxCopy{} -> Nothing
       CastEv{} -> Nothing
       Total{} -> Nothing
+      Exceptional{} -> Nothing
       Memoize{} -> Nothing
 
 destructVOf :: VExpr -> Maybe (Destruct VVal)
@@ -430,7 +430,6 @@ destructVOf expr
       Ret{} -> Nothing
       Let{} -> Nothing
       LetGlob{} -> Nothing
-      IfYielding{} -> Nothing
       Unreachable{} -> Nothing
       Call{} -> Nothing
       App{} -> Nothing
@@ -454,6 +453,7 @@ destructVOf expr
       CtxCopy{} -> Nothing
       CastEv{} -> Nothing
       Total{} -> Nothing
+      Exceptional{} -> Nothing
       Memoize{} -> Nothing
 
 -- An alternative of a test with two alternatives (`[case]`, `[case-a]` or `[split-a]`), taken

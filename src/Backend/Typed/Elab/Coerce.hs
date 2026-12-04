@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), genVal, genPtr, applyFun, wrapped ) where
+module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
 
 import qualified Data.Map as M
 import Data.Maybe( isJust )
@@ -20,6 +20,9 @@ import Lidar.Elab.Representation
 import Backend.Typed.Elab.Monad
 import Control.Monad.Reader( asks )
 import Lidar.Pretty( ppr )
+import Common.NamePrim( nameYielding, nameTrue, nameFalse )
+import Type.Type( typeBool )
+import Backend.Typed.LidarName( toLidar )
 
 -- a pointer to a value `w : A`, generalized at `(∀ā. A)*`
 genVal :: VType -> AVal -> E (K,VVal)
@@ -219,7 +222,7 @@ isNull t = case t of
              _ -> False
 
 -- The expression `e : from` at the type `to`. Where both may be the dummy of a yield, a
--- result `U? ⊗ KCtx` is tested for a yield (`[if-yielding]` on its token), its U is
+-- result `U? ⊗ KCtx` is tested for a yield (`yieldingCase` on its token), its U is
 -- extracted (`[is-null]`), and the yielding branch is the dummy (`Build.yieldedWith`).
 -- Otherwise, Koka does not test the result: it knows that it cannot yield (such as the
 -- result of an effect-polymorphic function at a total effect, of a `deref`, or of a call
@@ -295,11 +298,24 @@ testOn u e test value
   = do r <- fresh "r"
        r0 <- fresh "r"
        k <- fresh "k"
-       k3 <- fresh "k"
-       e3 <- testYielding test k3
-       k2 <- fresh "k"
-       e2 <- value r0 k2
-       return (Let r (withToken u) e (Proj (Var r) 0 r0 (Proj (Var r) 1 k (IfYielding (Var k) (k3,e3) (k2,e2)))))
+       Let r (withToken u) e . Proj (Var r) 0 r0 . Proj (Var r) 1 k <$> yieldingCase (Var k) (testYielding test) (value r0)
+
+-- Koka's test for a yield on the token `k`: the external `yielding`, whose result selects the
+-- yielding branch `m3` (`exceptional`, as fip functions are only fip if no effect yields) or the
+-- other branch `m2`, each given the new token
+yieldingCase :: VVal -> (Path -> E VExpr) -> (Path -> E VExpr) -> E VExpr
+yieldingCase k m3 m2
+  = do sig <- env >>= maybe (failE "no signature for yielding") return . M.lookup nameYielding . envSigs
+       recordSig nameYielding sig
+       tbool <- vt typeBool
+       p <- fresh "p"
+       b <- fresh "b"
+       k' <- fresh "k"
+       e3 <- m3 k'
+       e2 <- m2 k'
+       let alt i c e = (i, child b (SInjV i (Con (toLidar c))), e)
+       return (Let p (withToken tbool) (Call (toLidar nameYielding) [] [k])
+                 (Proj (Var p) 0 b (Proj (Var p) 1 k' (CaseV (Var b) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))))
 
 -- `e : U?` or `U? ⊗ KCtx`, which Koka does not test, at `to`: its U is extracted by a test for
 -- null, which fails only if Koka's typing is wrong (cast instead where `envTrusted`)
@@ -338,9 +354,7 @@ tested always from0 to0 to e
        (k2,v) <- coerce (unNull from0) to0 w
        let value t = k1 (k2 (Ret (Tuple [v,Var t])))
        test <- if yields from0
-                 then do k3 <- fresh "k"
-                         k2' <- fresh "k"
-                         return (IfYielding (Var k) (k3, yieldedWith to (Var k3)) (k2', if always then Unreachable Nothing to else value k2'))
+                 then yieldingCase (Var k) (return . yieldedWith to . Var) (\k' -> return (if always then Unreachable Nothing to else value k'))
                  else return (value k)
        return (Let r (withToken from0) e (Proj (Var r) 0 r0 (Proj (Var r) 1 k test)))
 
