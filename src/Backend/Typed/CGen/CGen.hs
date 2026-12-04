@@ -830,6 +830,13 @@ bindVar cx x t = cx{ cxGamma = M.insert x t (cxGamma cx) }
 declare :: Doc -> Path -> Doc -> Doc
 declare ctype x e = ctype <+> localName x <+> "=" <+> e <.> ";"
 
+-- A point that is never reached: an abort, or an assumption for the C compiler under
+-- `ceAssumeUnreachable`.
+unreachableStmt :: Ctx -> Doc
+unreachableStmt cx
+  | ceAssumeUnreachable (cxCEnv cx) = "kt_assume_unreachable();"
+  | otherwise                       = "kt_unreachable();"
+
 genE :: Ctx -> Dest -> VExpr -> G [Doc]
 genE cx dest expr
   = case expr of
@@ -852,8 +859,8 @@ genE cx dest expr
                           _ -> cx
               s2 <- genE (bindVar cx' x (V t)) dest e2
               return (s1 ++ s2)
-      Unreachable _ _ | ceAssumeUnreachable (cxCEnv cx) -> return ["kt_assume_unreachable();"]
-      Unreachable Nothing _ -> return ["kt_unreachable();"]
+      Unreachable Nothing _ -> return [unreachableStmt cx]
+      Unreachable _ _ | ceAssumeUnreachable (cxCEnv cx) -> return [unreachableStmt cx]
       Unreachable (Just msg) _ -> return ["kt_unreachable_msg(" <.> text (fst (cstring msg)) <.> ");"]
       Drop x e
         | S.member x (cxShared cx)   -- like Koka's C backend: a shared block only needs a decrement
@@ -1033,7 +1040,8 @@ genE cx dest expr
                   dispatch = case brs of
                     [(_,body)] -> body
                     [([i],first),(_,second)] -> [ifChain [("(" <.> tag <.> ") ==" <+> int i,first)] second]
-                    _ -> [switchCases tag brs (Just ["kt_unreachable();"])]
+                    -- the switch covers every tag
+                    _ -> [switchCases tag brs (Just [unreachableStmt cx])]
               return [block (decls ++ dispatch)]
       CaseLit v alts def
         -> do tv <- tyOf cx v
