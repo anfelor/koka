@@ -97,7 +97,7 @@ import Control.Monad( unless, when, forM_, foldM )
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, fvE, jumpTargets, sameBlock, sibling, within )
+import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, fvE, jumpTargets, sameBlock, sibling, stepsFrom, within )
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
@@ -200,14 +200,6 @@ key tr p@(Path x ss)
 keyOf :: Path -> L Path
 keyOf x = gets (\tr -> key tr x)
 
--- the children of the variables on the way from `p` to a variable `q` below it, which together
--- make up `p`
-childrenToward :: Children -> Path -> Path -> [Path]
-childrenToward tr p@(Path _ ss) (Path _ ts) = go p (drop (length ss) ts)
-  where
-    go v [] = [v]
-    go v (s:rest) = [key tr q | q <- siblingsOf tr (child v s)] ++ go (child v s) rest
-
 -- Counts never overlap: no count is for a path below another. A path comes right after its
 -- prefixes, as every path between them has the same prefix, so the only count above a path
 -- `q` is the largest one before it, and the counts below `q` come right after it. This lets
@@ -255,12 +247,15 @@ refineFrom tr big m
 below :: Path -> M.Map Path a -> M.Map Path a
 below p = M.takeWhileAntitone (`within` p) . M.dropWhileAntitone (<= p)
 
--- `n` references to `p` as references to the children on the way to each path `qs` below it
+-- `n` references to `p` as references to the children on the way to each path `qs` below it.
+-- The paths are grouped by their child of `p` once, as products can have hundreds of fields.
 split :: Children -> Path -> Int -> [Path] -> [(Path,Int)]
 split tr p n qs
-  = case [q | q <- qs, q /= p, q `within` p] of
+  = case [(s,q) | q <- qs, q `within` p, s:_ <- [stepsFrom p q]] of
       [] -> [(p,n)]
-      qs'@(q:_) -> concat [split tr r n [q' | q' <- qs', q' `within` r] | r <- childrenToward tr p q]
+      sqs@((s,_):_) -> concat [ maybe [(key tr c,n)] (split tr c n) (M.lookup t byStep)
+                              | c <- child p s : siblingsOf tr (child p s), t <- stepsFrom p c ]
+        where byStep = M.fromListWith (++) [(t,[q]) | (t,q) <- sqs]
 
 -- The counts `f a1 a2 b1 b2` at each variable, from the counts of the small side `(a1,a2)`
 -- and the large side `(b1,b2)`, where `f` gives `b1` wherever `a1` and `a2` have none. Only
