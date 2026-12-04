@@ -49,7 +49,7 @@ import Lidar.Lean.Decls
 
 -- the declarations, the IR variable and type of each local, the parameter types of each
 -- join point in scope, the default binder in scope of a case on a local (see `elabCases`),
--- the borrowed locals (see `closedJoin`), and the current token in an action
+-- the borrowed locals (see `borrowedLocals`), and the current token in an action
 data Ctx = Ctx{ cDecls :: Decls, cLocals :: M.Map D.Var (Path,VType), cJoins :: M.Map D.Var (Name,[D.Var],[VType])
               , cRests :: M.Map D.Var Rest, cBorrowed :: S.Set D.Var, cToken :: Maybe Path }
 
@@ -83,7 +83,7 @@ elabDecl x
                do let (ps',token) = tokenParam ps
                       args = [(p,varPath (D.paramVar p) (D.paramName p),m,t) | (p,(m,t)) <- zip (D.declParams x) ps']
                   (tparam,withTok) <- tokenBinder token
-                  body <- local (\c -> c{ cBorrowed = S.fromList [D.paramVar p | (p,_,Borrowed,_) <- args] })
+                  body <- local (\c -> c{ cBorrowed = borrowedLocals (S.fromList [D.paramVar p | (p,_,Borrowed,_) <- args]) code })
                             (withLocals [(D.paramVar p,(v,t)) | (p,v,_,t) <- args]
                                (withTok (worlds (drop (length ps') (D.declParams x)) (elabCode r code))))
                   return (Just (DefFun name [] ([(v,m,t) | (_,v,m,t) <- args] ++ tparam) Owned r body InlineAuto
@@ -441,7 +441,7 @@ elabLam (D.FunDecl _ _ ps t b)
        let vs = [varPath (D.paramVar p) (D.paramName p) | p <- own]
        cs <- zipWithM (\x (_,s) -> coerce anyT s (Var x)) xs ts
        (tparam,withTok) <- tokenBinder token
-       body <- local (\c -> c{ cRests = M.empty, cBorrowed = S.empty })
+       body <- local (\c -> c{ cRests = M.empty, cBorrowed = borrowedLocals S.empty b })
                  (withLocals (zip (map D.paramVar own) (zip vs (map snd ts))) (withTok (worlds world (elabCode r b))))
        body' <- resultAny r body
        let binds = [Let v s (Ret c) | (v,(_,s),(_,c)) <- zip3 vs ts cs]
@@ -681,8 +681,9 @@ defaultBranch res n dflt
 -- jumps pass them (first in the returned list). A borrowed local (a borrowed parameter of the
 -- function, or a capture of one) is captured borrowed, as the join point runs in the frame
 -- that borrows it: captured owned, each jump would duplicate it and the body drop it after a
--- tail call, which then no longer is one (`String.fromUTF8Lossy.go`). In an action, a join
--- point takes the token as its last parameter.
+-- tail call, which then no longer is one (`String.fromUTF8Lossy.go`). So is a borrowed
+-- parameter of the join point (see `borrowedLocals`). In an action, a join point takes the
+-- token as its last parameter.
 closedJoin :: VType -> [(Path,(D.Var,VType))] -> D.Code -> E ([D.Var],[(Path,Mode,VType)],VExpr)
 closedJoin res own code
   = do ls <- asks cLocals
@@ -694,9 +695,37 @@ closedJoin res own code
            mode y = if S.member y bs then Borrowed else Owned
        cs <- mapM (const (fresh "capture")) captured
        (tparam,withTok) <- tokenBinder . maybe False (const True) =<< asks cToken
-       let params = [(c,mode y,t) | (c,(y,t)) <- zip cs captured] ++ [(p,Owned,t) | (p,(_,t)) <- own]
+       let params = [(c,mode y,t) | (c,(y,t)) <- zip cs captured] ++ [(p,mode y,t) | (p,(y,t)) <- own]
        body <- withLocals (zip (map fst captured ++ map (fst . snd) own) [(p,t) | (p,_,t) <- params]) (withTok (elabCode res code))
        return (map fst captured, params ++ tparam, body)
+
+-- The borrowed locals of a function body with the borrowed parameters `ps`: those, and the
+-- parameters that the dump marks borrowed on its join points where every jump passes a
+-- borrowed local. Lean infers the marks on its impure code, whose join points need not be
+-- those of the dump: a jump there may pass an owned local, which a borrowed parameter would
+-- leak, as a jump cannot drop it after the join point returns. The local functions of the body
+-- have borrowed locals of their own.
+borrowedLocals :: S.Set D.Var -> D.Code -> S.Set D.Var
+borrowedLocals ps code = fixpoint (S.union ps (S.fromList (map fst marked)))
+  where
+    cs = nestedCode code
+    marked = [(D.paramVar p,(D.funVar f,i)) | D.Jp f _ <- cs, (i,p) <- zip [0..] (D.funParams f), D.paramBorrow p]
+    jumps = M.fromListWith (++) [(j,[as]) | D.Jmp j as <- cs]
+    lent bs i as = case drop i as of
+                     D.AVar x : _ -> S.member x bs
+                     _ -> False
+    fixpoint bs = let bs' = S.difference bs (S.fromList [x | (x,(j,i)) <- marked, not (all (lent bs i) (M.findWithDefault [] j jumps))])
+                  in if bs' == bs then bs else fixpoint bs'
+
+-- code and the code nested in it, but not in its local functions
+nestedCode :: D.Code -> [D.Code]
+nestedCode code
+  = code : concatMap nestedCode (case code of
+                                   D.Let _ _ _ _ k -> [k]
+                                   D.Fun _ k -> [k]
+                                   D.Jp f k -> [D.funBody f, k]
+                                   D.Cases _ _ _ alts -> [k | D.Alt _ _ k <- alts] ++ [k | D.Default k <- alts]
+                                   _ -> [])
 
 -- the free locals of code (and the join points it jumps to)
 freeVars :: D.Code -> S.Set D.Var
