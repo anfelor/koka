@@ -104,7 +104,8 @@ lowerDump flags d = do
   where
     opts = Options{ optReuse = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
                   , optCheckBetween = checkAll flags
-                  , optFoldable = foldable, optExtractable = (`S.member` extractable) }
+                  , optFoldable = foldable, optExtractable = (`S.member` extractable)
+                  , optAssumeUnreachable = False }
     extractable = extractableOf d
     lowerProgram' prog
       | timings flags = do ((final,errs,_),times) <- lowerProgramTimed opts prog
