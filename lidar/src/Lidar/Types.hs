@@ -113,7 +113,7 @@ substV sub t
       VPtr a    -> VPtr (substA sub a)
       VSum ts   -> VSum [(c,substV sub s) | (c,s) <- ts]
       VProd fs  -> VProd [(f,substV sub s) | (f,s) <- fs]
-      VExists tvs b -> VExists tvs (substV (foldr M.delete sub tvs) b)
+      VExists tvs b -> let (tvs',sub') = underBinders sub tvs (ftvV b) (allTVars b) in VExists tvs' (substV sub' b)
       VUnit     -> t
       VRaw _    -> t
       VReuse f n p -> VReuse f n (fmap (substContents sub) p)
@@ -134,10 +134,25 @@ substA sub a
       AScalar _     -> a
       ASum ts       -> ASum [(i,substA sub t) | (i,t) <- ts]
       AFun ps r     -> AFun [(m,substV sub p) | (m,p) <- ps] (substV sub r)
-      AForall tvs b -> AForall tvs (substA (foldr M.delete sub tvs) b)
-      ALam tvs b    -> ALam tvs (substA (foldr M.delete sub tvs) b)
+      AForall tvs b -> let (tvs',sub') = underBinders sub tvs (ftvA b) (tvarsA (++) b) in AForall tvs' (substA sub' b)
+      ALam tvs b    -> let (tvs',sub') = underBinders sub tvs (ftvA b) (tvarsA (++) b) in ALam tvs' (substA sub' b)
       ALazy l b     -> ALazy (substA sub l) (substA sub b)
       AUnit         -> AUnit
+
+-- The binders `tvs` of a body with the free variables `free` and all variables `used`, and the
+-- substitution under them. A binder that a substituted type mentions would capture it: it is
+-- renamed to a variable that occurs neither in the body nor in the substitution.
+underBinders :: Sub -> [TVar] -> [TVar] -> [TVar] -> ([TVar],Sub)
+underBinders sub tvs free used
+  | M.null renaming = (tvs, inner)
+  | otherwise       = (map rename tvs, M.union (M.map AVar renaming) inner)
+  where
+    inner    = foldr M.delete sub tvs
+    range    = concat [ftvA t | (v,t) <- M.toList inner, v `elem` free]
+    clash    = filter (`elem` range) tvs
+    taken    = tvs ++ range ++ used ++ M.keys inner
+    renaming = M.fromList (zip clash (filter (`notElem` taken) [0..]))
+    rename v = M.findWithDefault v v renaming
 
 -- type application, with β-reduction of type lambdas
 applyA :: AType -> [AType] -> AType
