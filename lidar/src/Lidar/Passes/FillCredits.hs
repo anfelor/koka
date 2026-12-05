@@ -29,8 +29,10 @@
     join j(ȳ,r : ◆n[k; z.contents : V]) = e
     if-unique z then (..; jump j(v̄,r')) else (let @copy c = z in ..; jump j(w̄,c))
 
-  `ExpandReuse` then tests nothing, and `e` exists once, where Lean copies it into both
-  branches (`ExpandResetReuse`). As the copy has the description of the block, code generation
+  `ExpandReuse` then tests nothing in `e`. Lean's `ExpandResetReuse` also keeps one `e`, but
+  passes it a flag `isShared` and tests that again at each `reuse` in `e`, where the shared path
+  allocates a fresh block and stores every field (as Koka's Perceus backend tests its reuse
+  token). As the copy has the description of the block, code generation
   stores only the fields that change on both paths. The shared path pays for this:
 
   - the allocation moves before the calls of `e` (`map` without TRMC, for example, allocates
