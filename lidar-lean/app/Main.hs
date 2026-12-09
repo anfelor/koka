@@ -102,7 +102,7 @@ lowerDump flags d = do
   (final,errs) <- if not (null typeErrs) then return (prog,typeErrs) else lowerProgram' prog
   return (final, [("elab",err) | err <- elabErrs] ++ errs)
   where
-    opts = Options{ optReuse = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
+    opts = Options{ optReuse = True, optClosed = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
                   , optCheckBetween = checkAll flags
                   , optFoldable = foldable, optExtractable = (`S.member` extractable)
                   , optAssumeUnreachable = False }
