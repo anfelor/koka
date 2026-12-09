@@ -69,6 +69,7 @@ import Lidar.Passes.Unreachable( unreachableProgram )
 -- what the client tells the passes about the program
 data Options = Options
   { optReuse     :: Bool                -- ^ reuse memory (and check FIP annotations)
+  , optClosed    :: Bool                -- ^ extract closed values (`Passes.Closed`)
   , optPeephole  :: Bool                -- ^ run the final peephole pass
   , optLazies    :: Lazies              -- ^ the lazy constructors (`Passes.Lazy`)
   , optCheckBetween :: Bool             -- ^ run the required checks after every pass, not only
@@ -125,8 +126,8 @@ pipeline opts
        , Pass "reuse" reuseProgram
        ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
-    ++ [ Pass "closed" (closedProgram (optFoldable opts) (optExtractable opts))
-       , Pass "match" matchProgram
+    ++ [Pass "closed" (closedProgram (optFoldable opts) (optExtractable opts)) | optClosed opts]
+    ++ [ Pass "match" matchProgram
        , purePass "sinkjoins" sinkJoinsProgram
        , purePass "joinargs" joinArgsProgram
        ]

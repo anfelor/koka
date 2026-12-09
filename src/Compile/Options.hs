@@ -150,6 +150,7 @@ data Flags
          , showFinalCore    :: !Bool
          , typedC           :: !Bool
          , typedCheckAll    :: !Bool
+         , typedExtractClosed :: !Bool    -- extract closed values in the typed backend
          , showCoreTypes    :: !Bool
          , showTypeIds      :: !Bool
          , showAsmCS        :: !Bool
@@ -278,6 +279,7 @@ instance Hashable Flags where
           show $ optUnroll flags,
           show $ optEagerPatBind flags,
           show $ parcReuse flags,
+          show $ typedExtractClosed flags,
           show $ parcSpecialize flags,
           show $ parcReuseSpec flags,
           show $ parcBorrowInference flags,
@@ -302,6 +304,7 @@ flagsNull
           False False False False -- synonyms core icore fcore
           False -- typedc
           False -- typedcheckall
+          True  -- typed backend extracts closed values
           False False -- core-types type-ids
           False -- show asm
           False
@@ -514,6 +517,7 @@ options = (\(xss,yss) -> (concat xss, concat yss)) $ unzip
  , hide $ flag []     ["semi"]      (\b f -> f{semiInsert=b})        "insert semicolons based on layout"
  , hide $ fflag       ["binference"]  (\b f -> f{parcBorrowInference=b})     "enable reuse inference (does not work cross-module!)"
  , hide $ fflag       ["reuse"]       (\b f -> f{parcReuse=b})        "enable in-place update analysis"
+ , hide $ fflag       ["closed"]      (\b f -> f{typedExtractClosed=b}) "extract closed values (typed backend only)"
  , hide $ fflag       ["dropspec"]    (\b f -> f{parcSpecialize=b})   "enable drop specialization"
  , hide $ fflag       ["reusespec"]   (\b f -> f{parcReuseSpec=b})    "enable reuse specialization"
  , hide $ fflag       ["trmc"]        (\b f -> f{optctail=b})         "enable tail-recursion-modulo-cons optimization"

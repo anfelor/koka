@@ -26,13 +26,14 @@ import Backend.Typed.Elab.FromCore( elabProgram )
 import Backend.Typed.Elab.Lazy( lazyFuns )
 
 -- returns the lowered program, its errors and its warnings, labeled by the phase that produced them
-typedFromCore :: Bool -> Bool -> Bool -> Newtypes -> Foreign -> [C.Core] -> Int -> C.Core -> (Program,[(String,String)],[(String,String)])
-typedFromCore enableReuse assumeUnreachable checkAll nt ffi imports uniq core
+typedFromCore :: Bool -> Bool -> Bool -> Bool -> Newtypes -> Foreign -> [C.Core] -> Int -> C.Core -> (Program,[(String,String)],[(String,String)])
+typedFromCore enableReuse enableClosed assumeUnreachable checkAll nt ffi imports uniq core
   = assertion "Backend.Typed.Typed: lidar names differ from Koka's" lidarNamesAgree $
     let (acore,_)              = runUnique uniq (matchCore nt core)
         (eprog,elabErrs,notes) = elabProgram nt ffi imports acore
         extractable            = extractableOf (core:imports)
         opts                   = Options{ optReuse     = enableReuse
+                                        , optClosed    = enableClosed
                                         , optPeephole  = null elabErrs
                                         , optLazies    = lazyFuns nt (progTypes eprog)
                                         , optCheckBetween = checkAll
