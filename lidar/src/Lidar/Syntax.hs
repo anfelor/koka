@@ -144,7 +144,7 @@ type TVar = Int
 
 -- modes q ::= · | ! | ^  (owned, unique, borrowed)
 data Mode = Owned | Unique | Borrowed
-          deriving (Eq,Show)
+          deriving (Eq,Ord,Show)
 
 -- a unique value is also owned
 owning :: Mode -> Bool
@@ -190,7 +190,7 @@ data AType = ABox VType                 -- Box V
            | AAny                       -- any, the top type of `[up]`
            | APrim Prim                 -- int, string: the builtin abstract reference types
            | ALam [TVar] AType          -- λā. A, a partially applied type
-           deriving (Eq,Show)
+           deriving (Eq,Ord,Show)
 
 -- the builtin abstract reference types, the types of literals (`Lit`)
 data Prim = PInt | PString
@@ -198,7 +198,7 @@ data Prim = PInt | PString
 
 -- the sides of a lazy sum `L ~> S`: its strict alternatives S (`whnf`) and its thunks L (`delay`)
 data Side = Whnf | Delay
-          deriving (Eq,Show)
+          deriving (Eq,Ord,Show)
 
 -- Unboxed types V, W: values of a fixed size, without a header.
 --
@@ -239,23 +239,23 @@ data VType = VPtr AType                 -- A*
            | VCell Int AType            -- cell_n⟨τ⟩: the n-byte block of a lazy value under evaluation
            | VOrNull VType              -- V?: a V, or its null (`Types.orNull`)
            | VWorld                     -- World: the world token
-           deriving (Eq,Show)
+           deriving (Eq,Ord,Show)
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)
 data Raw = RInt IntType | RChar | RFloat64 | RFloat32
-         deriving (Eq,Show)
+         deriving (Eq,Ord,Show)
 
 -- a raw integer type: `int8` .. `int64`, `uint8` .. `uint64`, `ssize_t`, `size_t`, `intptr_t`
 data IntType = IntType{ intSign :: Sign, intWidth :: Width }
-             deriving (Eq,Show)
+             deriving (Eq,Ord,Show)
 
 data Sign = Signed | Unsigned
-          deriving (Eq,Show)
+          deriving (Eq,Ord,Show)
 
 -- the width of a raw integer type: WSize is that of `size_t`, WPtr that of `intptr_t`
 data Width = W8 | W16 | W32 | W64 | WSize | WPtr
-           deriving (Eq,Show)
+           deriving (Eq,Ord,Show)
 
 -- the literals of a raw integer type (those of a width that depends on the platform fit in
 -- 32 bits)
@@ -300,16 +300,16 @@ widthBits w = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 64;
 -- description, just its tag (`_; p : V`, so that code generation writes it), or just its
 -- contents (`k; _ : V`, so that code generation writes all fields), but never invent one.
 data Contents = Contents (Maybe Int) (Maybe VVal) VType
-              deriving (Eq,Show)
+              deriving (Eq,Ord,Show)
 
 -- A full credit `◆n` holds a block, while a credit `◇n` may be empty (`no-reuse`). Likewise, a
 -- full context `ctx⁺` has a `res` block, while a context `ctx` may be empty.
 data Fill = Full | MaybeEmpty
-          deriving (Eq,Show)
+          deriving (Eq,Ord,Show)
 
 -- t ::= A | V
 data Ty = A AType | V VType
-          deriving (Eq,Show)
+          deriving (Eq,Ord,Show)
 
 -- a datatype declaration `data T⟨ā⟩ := A` (see `AType`). A lazy datatype has a lazy sum as its
 -- body. Without a body (`int`, `string`, open types, ...) the named type is abstract. The labels
@@ -321,13 +321,13 @@ data Ty = A AType | V VType
 -- equivalence ignores them: a value datatype is inlined at its uses (`V`), and an open or
 -- abstract one is never unrolled.
 data TypeDef = TypeDef{ tdefName :: Name, tdefParams :: [TVar], tdefBody :: TypeBody, tdefLabels :: [ConLabel] }
-             deriving (Show)
+             deriving (Eq,Ord,Show)
 
 data TypeBody = BodyRef AType   -- a reference datatype, `T⟨ā⟩ := A`
               | BodyValue VType -- a value datatype: the type its uses inline (`VRaw` for `int32`, `marker`, ...)
               | BodyOpen        -- an extensible datatype, whose constructors are `SigCon`s
               | BodyAbstract    -- a reference datatype without constructors (`evv`, `ref`, ...)
-              deriving (Show)
+              deriving (Eq,Ord,Show)
 
 -- The label of a constructor: its name and the names of its fields (as in `conFieldNames`). A
 -- datatype has the labels of its constructors in the order of their indices, which start at 0.
@@ -335,7 +335,7 @@ data TypeBody = BodyRef AType   -- a reference datatype, `T⟨ā⟩ := A`
 -- of the alternative by the name of the field. The declared type of each field is the value
 -- datatype that the source names for it, if any (metadata, see `TypeDef`).
 data ConLabel = ConLabel{ lblCon :: Name, lblFields :: [Field], lblDecls :: [Maybe Name] }
-              deriving (Show)
+              deriving (Eq,Ord,Show)
 
 type TypeDefs = M.Map Name TypeDef
 
@@ -346,13 +346,13 @@ data Lit = LitSmallInt Integer
          | LitInt IntType Integer
          | LitChar Char
          | LitFloat Double
-         deriving (Eq,Show)
+         deriving (Eq,Ord,Show)
 
 -- Constants: the literals that allocate, a big integer (not `isSmallInt`) or a string. A
 -- constant is a fresh block of a builtin abstract type, `type(c)` (`Query.constType`).
 data Constant = ConstInt Integer
            | ConstString String
-           deriving (Eq,Show)
+           deriving (Eq,Ord,Show)
 
 -- Integers that every runtime holds in an `int*` without an allocation (on 32-bit platforms
 -- too).
@@ -556,7 +556,7 @@ data AVal
   -- `[box]`). A full credit needs no test.
   | BoxAt Path VVal
 
-  deriving (Eq,Show)
+  deriving (Eq,Ord,Show)
 
 -- Unboxed values `Γ ⊢ v :q V`.
 data VVal
@@ -666,11 +666,11 @@ data VVal
   -- The dummy value of a yield. It has every mode, as `:! V?` promises nothing about the null.
   -- Code generation fills its niche (`CGen.yieldedValue`).
   | Null VType
-  deriving (Eq,Show)
+  deriving (Eq,Ord,Show)
 
 -- A recursive join point `j⟨ā⟩(x̄ :q̄ V̄) = e` of a group (`[join-rec]`).
 data JoinDef = JoinDef{ joinName :: Name, joinTVars :: [TVar], joinParams :: [(Path,Mode,VType)], joinBody :: VExpr }
-  deriving (Eq,Show)
+  deriving (Eq,Ord,Show)
 
 -- Expressions `Γ | J ⊢ e : W`. As in the paper, expressions always have an unboxed type.
 data VExpr
@@ -1065,7 +1065,7 @@ data VExpr
   --
   -- A jump passes the captures of the join point as well as its arguments.
   | Jump Name [AType] [VVal]
-  deriving (Eq,Show)
+  deriving (Eq,Ord,Show)
 
 -- Definitions `⊢ def`, with `f : ∀ā. (q̄ V̄) -> q W ∈ Σ` and `x : ∀ā. V ∈ Σ`
 data Def
@@ -1087,11 +1087,11 @@ data Def
   -- A top-level value. It may be polymorphic. It is initialised when the module is loaded, or
   -- on demand (`defInit`): at its first use, once, if its body is pure (`Passes.Closed`).
   | DefVal{ defName :: Name, defParams :: [TVar], defInit :: ValInit, defType :: VType, defBody :: VExpr }
-  deriving (Show)
+  deriving (Eq,Ord,Show)
 
 -- when a top-level value is initialised
 data ValInit = AtLoad | OnDemand
-             deriving (Eq,Show)
+             deriving (Eq,Ord,Show)
 
 -- Koka's inlining annotation of a definition (as `Common.Syntax.DefInline`)
 data DefInline = InlineNever | InlineAlways | InlineAuto
@@ -1108,7 +1108,7 @@ instance Show DefInline where
 -- constructor reuse (`Passes.Reuse`), and the extraction of closed values (`Passes.Closed`).
 -- `Passes.LiftLams` gives the functions it lifts those of their parent.
 data DefPasses = DefPasses{ passReuse :: Bool, passExtract :: Bool }
-               deriving (Eq,Show)
+               deriving (Eq,Ord,Show)
 
 allPasses :: DefPasses
 allPasses = DefPasses True True
@@ -1123,11 +1123,11 @@ passesOf def = case def of
 data Fip = Fip   { fipAlloc_ :: !FipAlloc }
          | Fbip  { fipAlloc_ :: !FipAlloc, fipTail :: !Bool }
          | NoFip { fipTail :: !Bool }
-         deriving (Eq)
+         deriving (Eq,Ord)
 
 -- how much a `fip` function may allocate
 data FipAlloc = AllocAtMost !Int | AllocFinitely | AllocUnlimited
-              deriving (Eq)
+              deriving (Eq,Show)
 
 instance Ord FipAlloc where
   compare a1 a2
@@ -1188,7 +1188,7 @@ fipSubsumes f1 f2
 data Sig = SigFun [TVar] [(Mode,VType)] Mode VType Fip  -- f : ∀ā. (q̄ V̄) -> q W, with its annotation
          | SigVal [TVar] VType                          -- x : ∀ā. V
          | SigCon [TVar] [VType] Name                   -- C : ∀ā. V̄ -> T⟨ā⟩, a constructor of an open type T
-         deriving (Show)
+         deriving (Eq,Ord,Show)
 
 -- the annotation of the global `f` (none if it is no function)
 fipOf :: Sigs -> Name -> Fip
@@ -1203,20 +1203,21 @@ type Sigs = M.Map Name Sig
 -- `progSigs`; this is metadata for C generation, as the bodies of `TypeDef`s: Koka's C types of
 -- its parameters (with their names, which a format may use) and of its result.
 data Extern = Extern{ extFormat :: String, extParams :: [(Name,KType)], extResult :: KType }
-            deriving (Show)
+            deriving (Eq,Ord,Show)
 
 -- Koka's C type of an external's parameter or result
 data KType = KCon Name   -- the datatype or primitive type of that name
            | KBox        -- a type variable: boxed
            | KFun        -- a function
-           deriving (Show,Eq)
+           deriving (Eq,Ord,Show)
 
 type Externs = M.Map Name Extern
 
 -- The C code of a module's `extern include` and `extern import` declarations: before and at the
 -- end of its header, and before its source.
 data Foreign = Foreign{ forHeader :: [String], forHeaderEnd :: [String], forSource :: [String] }
-             deriving (Show)
+             deriving (Eq,Ord,Show)
 
 data Program = Program{ progName :: Name, progTypes :: TypeDefs, progSigs :: Sigs, progExterns :: Externs
                       , progForeign :: Foreign, progDefs :: [Def] }
+              deriving (Eq,Ord,Show)
