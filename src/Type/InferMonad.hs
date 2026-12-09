@@ -162,7 +162,12 @@ generalizeX :: HasCallStack => Range -> Range -> Bool -> (Rho,Effect,Core.Expr) 
 generalizeX contextRange range close (tp@(TForall _ _),eff,core0)
   = do stp  <- subst tp
        seff <- subst eff
-       if (tvsIsEmpty (fuv stp))
+       free0 <- freeInGamma
+       let free  = tvsUnion free0 (fuv seff)
+           tvars = filter (\tv -> not (tvsMember tv free)) (ofuv stp)
+       -- generalize again only to quantify free variables; except for a definition (`close`),
+       -- only those that are new, so that already generalized variables are not checked again
+       if (tvsIsEmpty (fuv stp) || (not close && null tvars))
         then return (tp,seff,core0)
         else do (rho,tvars,icore) <- instantiateNoEx range stp  -- instantiate first
                 generalizeX contextRange range close (rho,seff,icore core0)
