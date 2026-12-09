@@ -14,7 +14,14 @@
   Roots are unique throughout a definition. Substitution renames descendant paths
   and descriptions too, and reuses destructured children already in scope.
 
-  Before that, join points with at most one jump, or whose body only returns a value without
+  To begin with, a let whose bound expression is `unreachable` is `unreachable` at the type of its
+  body, `let x : T = unreachable in e` ~> `unreachable : U` with `e : U`. Case-of-case (with the
+  commuting conversions of `Anf`) copies a continuation into the null alternative of the
+  `[is-null]` that extracts a tested result, whose value there is `unreachable`. Both abort at
+  the same point with the same message, and `[unreachable]` allows any context, so `e`'s
+  obligations go too. A join point then has one jump less.
+
+  Then join points with at most one jump, or whose body only returns a value without
   lambdas, are inlined: each jump becomes a binding of the parameters to the arguments
   (aliases that copy propagation then removes), and instantiates the type parameters. First,
   a parameter `x : V?` whose jumps all pass `some w`, and whose null test starts the join body,
@@ -58,11 +65,12 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad.State( State, evalState, state )
 import Data.Functor.Const( Const(..) )
+import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, usedIn, within )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, renamePath, someVal, substJump, substJumpM, substName, substStep, substTypesE, valueAt, withoutNull )
+import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, renamePath, someVal, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
@@ -75,7 +83,17 @@ simplifyDef env def
   = do copied <- evalM (restsE env (defGamma def) (copyE (defScope def) (const Nothing) inlined)) () ()
        return (nonNullE (fst (knownE M.empty (freshE copied))))
   where
-    inlined = evalState (inlineE (defBody def)) (freshFor def)
+    inlined = evalState (inlineE (cutE (defResult def) (defBody def))) (freshFor def)
+
+-- a let whose bound expression is `unreachable`, as `unreachable` at the type `w` of the let,
+-- bottom-up: a let cut there may be the bound expression of another
+cutE :: VType -> VExpr -> VExpr
+cutE w expr
+  = case withSubexprs expr' (zipWith cutE (subTypes w expr') (subexprs expr')) of
+      Let _ _ (Unreachable msg _) _ -> Unreachable msg w
+      e -> e
+  where
+    expr' = runIdentity (descendE pure (lamsV (\_ r e -> pure (cutE r e))) (\_ e -> pure e) expr)
 
 -- join points
 

@@ -20,7 +20,7 @@ import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
-import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents )
+import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
 import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma )
@@ -617,6 +617,25 @@ subGammas env g expr
   where
     alts as t = do tss <- altTypes env t expr
                    return [bindAll (zip xs ts) g | ((xs,_),ts) <- zip as tss]
+
+-- The type of each subexpression of an expression of type `w` (in the order of `descendE`), as
+-- in its typing rule.
+subTypes :: VType -> VExpr -> [VType]
+subTypes w expr
+  = case expr of
+      Let _ t _ _ -> [t, w]
+      CastEv u _ _ -> [u]
+      Total _ _ -> [withToken w]
+      Gen tvs _ -> case w of
+                     VPtr (AForall tvs' a) -> [VPtr (inst tvs' (map AVar tvs) a)]
+                     _ -> error ("Lidar.Passes.Common.subTypes: a generalization of type " ++ ppr w)
+      _ -> map (const w) (subexprs expr)
+
+-- the result type of a definition
+defResult :: Def -> VType
+defResult d = case d of
+  DefFun{ defRes = t } -> t
+  DefVal{ defType = t } -> t
 
 -- the context of the body of a definition
 defGamma :: Def -> Gamma
