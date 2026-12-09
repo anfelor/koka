@@ -258,14 +258,15 @@ coerceExpr :: VType -> VType -> VExpr -> E VExpr
 coerceExpr = coerceResult False
 
 -- `coerceExpr` of a call that always yields (a yield primitive of `std/core/hnd`, which
--- returns the dummy with the flag set): if its result is tested for a yield, the branch that
--- does not yield is `unreachable`.
+-- returns the dummy with the flag set): where its result would be tested for a yield, only
+-- the yielding branch is emitted (`yielded`), as Koka emits no test there.
 coerceYielded :: VType -> VType -> VExpr -> E VExpr
 coerceYielded = coerceResult True
 
 coerceResult :: Bool -> VType -> VType -> VExpr -> E VExpr
 coerceResult always from to e
-  | Just (from0,to0) <- testedAt from to = tested always from0 to0 to e
+  | Just (from0,to0) <- testedAt from to
+  = if always && yields from0 then yielded from0 e (return . yieldedWith to . Var) else tested from0 to0 to e
   | alphaEq from to = return e
   | Just to0 <- unToken to, Nothing <- unToken from
   = do (kt,k) <- takeToken
@@ -294,16 +295,19 @@ data Test = Test{ testVar :: Path, testType :: VType, testYielding :: Path -> E 
 -- `e : from` at `to` (`t? ⊗ World`), followed by the test `test` of its result, whose value is
 -- bound at `t`. Where the coercion tests the result itself (`tested`), the coercion moves into
 -- the branch of that test that does not yield, which continues with `test`: one test remains,
--- as in Koka's C backend. If `e` always yields (`coerceYielded`), that branch is `unreachable`.
+-- as in Koka's C backend. If `e` always yields (`coerceYielded`), only the yielding branch of
+-- `test` remains (`yielded`).
 coerceTested :: Bool -> VType -> VType -> VExpr -> Test -> E VExpr
 coerceTested always from to e test
+  | always, Just from0 <- unToken from, yields from0
+  = yielded from0 e (testYielding test)
   | Just (from0,to0) <- testedAt from to, yields from0
-  = testOn from0 e test (\r0 k -> if always then return (Unreachable Nothing (testType test)) else
+  = testOn from0 e test (\r0 k ->
                            do (k1,w) <- extract from0 r0 (testType test)
                               (k2,v) <- coerce (unNull from0) (unNull to0) w
                               k1 . k2 . Let (testVar test) (unNull to0) (Ret v) <$> testValue test k)
   | Just to0 <- unToken to
-  = do e' <- coerceResult always from to e
+  = do e' <- coerceExpr from to e
        testOn to0 e' test (\r0 k -> IsNull (Var r0) (Unreachable Nothing (testType test)) . (,) (testVar test) <$> testValue test k)
   | otherwise = failE ("a test for a yield of a result without a token: " ++ ppr to)
 
@@ -315,6 +319,15 @@ testOn u e test value
        r0 <- fresh "r"
        k <- fresh "k"
        Let r (withToken u) e . Proj (Var r) 0 r0 . Proj (Var r) 1 k <$> yieldingCase (Var k) (testYielding test) (value r0)
+
+-- `e : u ⊗ World`, which always yields, continued by the yielding branch `m` of a test for a
+-- yield (`exceptional`, as in `yieldingCase`), given its token; its value, the dummy, is unused
+yielded :: VType -> VExpr -> (Path -> E VExpr) -> E VExpr
+yielded u e m
+  = do r <- fresh "r"
+       r0 <- fresh "r"
+       k <- fresh "k"
+       Let r (withToken u) e . Proj (Var r) 0 r0 . Proj (Var r) 1 k . Exceptional <$> m k
 
 -- Koka's test for a yield on the token `k`: the external `yielding`, whose result selects the
 -- yielding branch `m3` (`exceptional`, as fip functions are only fip if no effect yields) or the
@@ -367,9 +380,8 @@ coerceTo from to e ret
        return (Let r from e (k (ret v)))
 
 -- `e : from₀ ⊗ World` at `to₀ ⊗ World` (`to`), tested for a yield if `from₀` may be the dummy
--- (whose branch that does not yield is `unreachable` if `e` always yields)
-tested :: Bool -> VType -> VType -> VType -> VExpr -> E VExpr
-tested always from0 to0 to e
+tested :: VType -> VType -> VType -> VExpr -> E VExpr
+tested from0 to0 to e
   = do r <- fresh "r"
        r0 <- fresh "r"
        k <- fresh "k"
@@ -377,7 +389,7 @@ tested always from0 to0 to e
        (k2,v) <- coerce (unNull from0) to0 w
        let value t = k1 (k2 (Ret (Tuple [v,Var t])))
        test <- if yields from0
-                 then yieldingCase (Var k) (return . yieldedWith to . Var) (\k' -> return (if always then Unreachable Nothing to else value k'))
+                 then yieldingCase (Var k) (return . yieldedWith to . Var) (return . value)
                  else return (value k)
        return (Let r (withToken from0) e (Proj (Var r) 0 r0 (Proj (Var r) 1 k test)))
 
