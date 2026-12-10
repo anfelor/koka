@@ -36,7 +36,7 @@ import Prettyprinter.Render.String( renderString )
 import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
 import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, uniqueGamma )
-import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE )
+import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
 import Lidar.Layout( shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes, closureMaxArgs, requiresBoxed, closureEntry, entryName )
@@ -219,8 +219,18 @@ stmtExpr ss e = "({ " ++ concatMap (++ " ") ss ++ e ++ "; })"
 call :: String -> [String] -> String
 call f as = f ++ "(" ++ intercalate ", " as ++ ")"
 
-ifElse :: String -> [C] -> [C] -> C
-ifElse c s1 s2 = "if (" <> text c <> ")" <+> block s1 <+> "else" <+> block s2
+-- A test of a condition, with each branch and the expression it comes from. When both branches
+-- leave the function, the deeper one follows the test in the enclosing block (see `switch`).
+ifElse :: Dest -> String -> ([C],VExpr) -> ([C],VExpr) -> [C]
+ifElse DReturn c (s1,e1) (s2,e2)
+  | depth e1 > depth e2 = ("if (!(" <> text c <> "))" <+> block s2) : s1
+  | otherwise = ("if (" <> text c <> ")" <+> block s1) : s2
+ifElse _ c (s1,_) (s2,_) = ["if (" <> text c <> ")" <+> block s1 <+> "else" <+> block s2]
+
+-- the depth of an expression, which decides the branch of a test that continues the enclosing
+-- block
+depth :: VExpr -> Int
+depth e = 1 + maximum (0 : map depth (subexprs e))
 
 -- the C local of a path: its root and steps, with alternatives and fields by index
 localName :: Path -> String
@@ -520,7 +530,7 @@ genE cx dest expr
              V _ -> fail ("uniqueness test of an unboxed value: " ++ show x)
            s1 <- genE cx{ cxGamma = uniqueGamma (cxGamma cx) x } dest e1
            s2 <- genE cx{ cxShared = S.insert x (cxShared cx) } dest e2
-           return [ifElse ("lean_is_exclusive(" ++ localName x ++ ")") s1 s2]
+           return (ifElse dest ("lean_is_exclusive(" ++ localName x ++ ")") (s1,e1) (s2,e2))
       IfFull r e1 e2 ->
         do t <- tyOfName cx r
            full <- case t of
@@ -528,7 +538,7 @@ genE cx dest expr
                      _ -> fail ("test of a non-credit: " ++ show r)
            s1 <- genE (bindVar cx r full) dest e1
            s2 <- genE cx dest e2
-           return [ifElse (localName r ++ " != NULL") s1 s2]
+           return (ifElse dest (localName r ++ " != NULL") (s1,e1) (s2,e2))
       UnboxRu z e ->
         do g <- liftQ (unboxRuGamma (cxGamma cx) z)
            A a <- tyOfName cx z
@@ -616,12 +626,12 @@ genE cx dest expr
            brs <- forM (zip alts tss) $ \((i,x,e),ts) ->
                     do [ti] <- return ts
                        body <- genE (bindVar cx x ti) dest e
-                       return (["case " ++ show i ++ ":"], declare x [LObj] [localName v] ++ body)
+                       return (["case " ++ show i ++ ":"], declare x [LObj] [localName v] ++ body, e)
            fallback <- case (def, drop (length alts) tss) of
                          (Just (x,e), [[td]]) -> do body <- genE (bindVar cx x td) dest e
-                                                    return [(["default:"], declare x [LObj] [localName v] ++ body)]
+                                                    return [(["default:"], declare x [LObj] [localName v] ++ body, e)]
                          _ -> return []
-           return (switch (tagRead t (localName v)) (brs ++ fallback))
+           return (switch dest (tagRead t (localName v)) (brs ++ fallback))
       SplitA v k (x,e1) (y,e2) ->
         do t <- tyOfName cx v
            [[tl@(A lo)],[th@(A hi)]] <- liftQ (altTypes (cxEnv cx) t expr)
@@ -632,7 +642,7 @@ genE cx dest expr
                         _ -> tagRead t ve ++ " < " ++ show k
            s1 <- genE (bindVar cx x tl) dest e1
            s2 <- genE (bindVar cx y th) dest e2
-           return [ifElse test (declare x [LObj] [ve] ++ s1) (declare y [LObj] [ve] ++ s2)]
+           return (ifElse dest test (declare x [LObj] [ve] ++ s1, e1) (declare y [LObj] [ve] ++ s2, e2))
       CaseV v alts ->
         do t <- tyOf cx v
            ls <- leavesOf t
@@ -646,8 +656,8 @@ genE cx dest expr
                     do let u = snd (ts !! i)
                        us <- leavesOf u
                        body <- genE (bindVar cx x (V u)) dest e
-                       return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body)
-           return (pre ++ switch (head es) brs)
+                       return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body, e)
+           return (pre ++ switch dest (head es) brs)
       IfWhnf{} -> fail "a lazy value"
       IsNull{} -> fail "a nullable value"
       Unpack{} -> fail "an existential"
@@ -698,18 +708,34 @@ tagRead t ve
           | shapeIsHeap a == Just False -> "lean_unbox(" ++ ve ++ ")"
       _ -> "lean_obj_tag(" ++ ve ++ ")"
 
--- A switch over alternatives. Without a default, the last alternative is the default too.
-switch :: String -> [([String],[C])] -> [C]
-switch _ [(_,body)] = [block body]
-switch tag brs
-  = ["switch (" <> text tag <> ")" <+> block [hsep (map text (labels ++ ["default:" | lastAlt i, not hasDefault])) <+> block (body ++ ["break;"])
-                                             | (i,(labels,body)) <- zip [0 :: Int ..] brs]]
+-- A switch over alternatives, each with its labels, its statements and the expression it comes
+-- from. Without a default, the last alternative is the default too.
+-- When every alternative leaves the function, the default follows the switch in the enclosing
+-- block, or, without one, the deepest alternative. Then a chain of tests does not nest a block
+-- for each and stays within the C compiler's limit on nesting (256 for clang).
+switch :: Dest -> String -> [([String],[C],VExpr)] -> [C]
+switch _ _ [(_,body,_)] = [block body]
+switch DReturn tag brs
+  = cases (before ++ after) : body
   where
-    hasDefault = any (("default:" `elem`) . fst) brs
+    isDefault (labels,_,_) = "default:" `elem` labels
+    deepest = snd (maximum [(depth e,i) | (i,(_,_,e)) <- zip [0 :: Int ..] brs])
+    (before,(_,body,_):after)
+      | any isDefault brs = break isDefault brs
+      | otherwise = splitAt deepest brs
+    cases alts = "switch (" <> text tag <> ")" <+> block [hsep (map text labels) <+> block s | (labels,s,_) <- alts]
+switch _ tag brs
+  = ["switch (" <> text tag <> ")" <+> block [hsep (map text (labels ++ ["default:" | lastAlt i, not hasDefault])) <+> block (body ++ ["break;"])
+                                             | (i,(labels,body,_)) <- zip [0 :: Int ..] brs]]
+  where
+    hasDefault = any (\(labels,_,_) -> "default:" `elem` labels) brs
     lastAlt i = i == length brs - 1
 
 -- Join points: the parameters are declared before the scope, and each body follows it under
--- its label; the bodies of recursive join points only see their group.
+-- its label; the bodies of recursive join points only see their group. The body of a
+-- nonrecursive join point continues the enclosing block, as the body of a `Let` does: a chain
+-- of conditionals in sequence would otherwise nest a block for each and can exceed the
+-- C compiler's limit on nesting (256 for clang).
 genJoins :: Ctx -> Dest -> [(Name,[(Path,Mode,VType)],VExpr)] -> Bool -> VExpr -> G [C]
 genJoins cx dest js recursive e
   = do lbls <- mapM (const (fresh "join")) js
@@ -719,12 +745,14 @@ genJoins cx dest js recursive e
            inner = if recursive then points else cxJoins cx
        s <- genE cx{ cxJoins = M.union points (cxJoins cx) } dest e
        bodies <- sequence [do s1 <- genE (foldl (\c (x,_,t) -> bindVar c x (V t)) cx{ cxJoins = inner } ps) dest e1
-                              return [text lbl <> ":" <+> block s1] | ((_,ps,e1),lbl) <- zip js lbls]
+                              return (lbl,s1) | ((_,ps,e1),lbl) <- zip js lbls]
        let end = head lbls ++ "_end"
            (skip,finish) = case dest of
                              DReturn -> ([],[])
                              DAssign _ -> ([text ("goto " ++ end ++ ";")], [text (end ++ ": ;")])
-       return [block (decls ++ s ++ skip ++ intercalate skip bodies ++ finish)]
+       return $ case bodies of
+         [(lbl,s1)] | not recursive -> decls ++ [block s] ++ skip ++ [text (lbl ++ ": ;")] ++ s1 ++ finish
+         _ -> [block (decls ++ s ++ skip ++ intercalate skip [[text lbl <> ":" <+> block s1] | (lbl,s1) <- bodies] ++ finish)]
 
 ------------------------------------------------------------------------------
 -- Calls
