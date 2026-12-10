@@ -57,7 +57,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within )
 import Lidar.Pretty( ppr )
-import Lidar.Passes.Common( Way(..), recGroups, transferOf, trivialTy )
+import Lidar.Passes.Common( Way(..), recGroups, transferOf, trivialTy, underLevels )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
 import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
@@ -271,14 +271,14 @@ fipE expr
               when full (require mayDealloc ("freeing the reuse credit " ++ show r ++ " causes deallocation"))
               fipE e
       -- a transfer moves the descendants it passes on (DropSpec puts the dups of a transfer
-      -- into the shared branch); the others are counted as dups, which over-approximates those
-      -- under an inner box, made only by DropSpec's fusion
+      -- into the shared branch), and takes those under an inner box (fused by FuseDrops) as its
+      -- unique branch does, with another transfer after its drop
       Dup _ x e
         -> do g <- asks fGamma
               case transferOf g expr of
                 Just (others,ways,z,_,ru,e')
-                  -> do mapM_ dup (others ++ [y | (y,w) <- ways, w /= Moved])
-                        fipE (maybe (Drop z) (DropRu z) ru e')
+                  -> do mapM_ dup (others ++ [y | (y,Covered) <- ways])
+                        fipE (maybe (Drop z) (DropRu z) ru (underLevels ways e'))
                 Nothing
                   -> do dup x
                         fipE e

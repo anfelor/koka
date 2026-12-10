@@ -50,6 +50,7 @@ import Lidar.Passes.Closed( closedProgram )
 import Lidar.Passes.Contify( contifyProgram )
 import Lidar.Passes.DropSpec( dropSpecProgram )
 import Lidar.Passes.ExpandReuse( expandReuseProgram )
+import Lidar.Passes.FuseDrops( fuseDropsProgram )
 import Lidar.Passes.FillCredits( fillCreditsProgram )
 import Lidar.Passes.Inline( inlineProgram )
 import Lidar.Passes.JoinArgs( joinArgsProgram )
@@ -124,8 +125,10 @@ pipeline opts
        [ Advise "fip" checkFip
        , Pass "reuse" reuseProgram
        ]
-    -- Expands the `drop-reuse`s that reuse makes, and specializes the other drops.
-    ++ [ Pass "dropspec" dropSpecProgram ]
+    -- Fuses the nested drops whose inner block reuse did not take; then expands the
+    -- `drop-reuse`s that reuse makes, and specializes the other drops.
+    ++ [ purePass "fusedrops" fuseDropsProgram
+       , Pass "dropspec" dropSpecProgram ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
     ++ [Pass "closed" (closedProgram (optFoldable opts) (optExtractable opts)) | optClosed opts]
     ++ [ Pass "match" matchProgram

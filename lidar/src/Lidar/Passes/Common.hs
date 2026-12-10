@@ -14,7 +14,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
-import Data.List( partition, sortOn )
+import Data.List( nub, partition, sortOn )
 import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM, guard )
@@ -825,3 +825,10 @@ wayTo p xs x
                   (as,rest) -> case break (== SContents) rest of
                                  (bs,_:_) -> Just (Under (foldl child p as) (foldl child p (as ++ bs)))
                                  _ -> Nothing
+
+-- What the unique branch of a transfer does with the descendants `Under` a pointer: it
+-- duplicates those of each box on the way, then drops the box, a transfer in turn.
+underLevels :: [(Path,Way)] -> VExpr -> VExpr
+underLevels ways e = foldr level e (nub [b | (_,Under _ b) <- ways])
+  where
+    level b rest = foldr (Dup 1) (Drop b rest) [x | (x,Under _ b') <- ways, b' == b]

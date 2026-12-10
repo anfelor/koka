@@ -26,19 +26,11 @@
   The shared branch is the original code. Where `e` allocates a block of the same size, `Reuse`
   has made the drop a `drop-reuse`, specialized below.
 
-  Perceus reaches a descendant in the contents of an inner box one level at a time: it
-  duplicates the pointer `q` to the inner box `b` in the contents of `z`, and settles `q` after
-  the drop of `z`:
-
-    dup ȳ; dup q; drop z; dup x̄; drop b; e   ~>   dup ȳ; dup x̄; drop z; e
-
-  It drops a dead pointer `q` in the contents the same way, with no `x̄`. Where `b` is still
-  dropped plainly (`Reuse` did not use its block), the levels are fused first, from the inside
-  out, as on the right; a level whose box became a `drop-reuse` stays, and the levels after it
-  are fused past it. Then, as in Koka's Parc, a descendant that is
-  under a pointer in the contents is duplicated in the unique branch as well, and the box on
-  the way to it is dropped, which is specialized in turn: the unique branch of a nested pattern
-  reuses the inner block too.
+  Where `Reuse` did not use the block of an inner box, `FuseDrops` has fused its level into the
+  transfer. As in Koka's Parc, a descendant that is under a pointer in the contents is then
+  duplicated in the unique branch as well, and the box on the way to it is dropped
+  (`underLevels`), which is specialized in turn: the unique branch of a nested pattern reuses
+  the inner block too.
 
   A `let r = drop-reuse z in e` is specialized in the same way, except that the join point takes
   the block as a credit, which the shared branch leaves empty:
@@ -57,12 +49,10 @@ module Lidar.Passes.DropSpec( dropSpecProgram ) where
 
 import qualified Data.Map as M
 import Control.Monad( foldM )
-import Data.Functor.Identity( runIdentity )
-import Data.List( nub )
 import Lidar.Syntax
 import Lidar.Build( compose )
-import Lidar.Traversal( child, descendAll, fieldsAt, stepsFrom, within )
-import Lidar.Passes.Common( Way(..), boxOf, transferOf, dupsThenDrop, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
+import Lidar.Traversal( child, fieldsAt, stepsFrom, within )
+import Lidar.Passes.Common( Way(..), transferOf, underLevels, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, liftE, local, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
 
@@ -78,29 +68,7 @@ withGamma :: Gamma -> D a -> D a
 withGamma g = local (\(env,_) -> (env,g))
 
 dropSpecProgram :: Program -> (Program,[String])
-dropSpecProgram prog = perBody (\d -> evalM (dsE (fuse (defBody d))) (envOf prog,defGamma d) (freshFor d)) prog
-
--- Fuse the levels of a nested transfer whose inner box is dropped plainly (see the top): the
--- dups of the inner transfer take the place of that of its pointer `q`. The levels whose box
--- `Reuse` used stay, and fusion looks past them.
-fuse :: VExpr -> VExpr
-fuse = runIdentity . go
-  where
-    go e = fuseAt <$> descendAll (const go) e
-    fuseAt expr
-      = case dupsThenDrop expr of
-          Just (ys,z,ru,rest)
-            | Just (ys',e) <- plainLevel (child z SContents) ys rest
-            -> fuseAt (compose (map (Dup 1) ys') (maybe (Drop z) (DropRu z) ru e))
-          _ -> expr
-    -- the dups `ys` with the first plain level below the contents `p` fused in, and what remains
-    plainLevel p ys expr
-      = do (xs,b,ru,e) <- dupsThenDrop expr
-           (before,_:after) <- Just (break (\q -> q `within` p && boxOf q b) ys)
-           case ru of
-             Nothing -> Just (before ++ xs ++ after,e)
-             Just r -> do (ys',e') <- plainLevel p ys e
-                          Just (ys',compose (map (Dup 1) xs) (DropRu b r e'))
+dropSpecProgram prog = perBody (\d -> evalM (dsE (defBody d)) (envOf prog,defGamma d) (freshFor d)) prog
 
 dsE :: VExpr -> D VExpr
 dsE expr
@@ -121,16 +89,14 @@ specialize ways z s ru e
        let p = child z SContents
            r = child z SCredit
            moved = [x | (x,Moved) <- ways]
-           unders = [(q,b) | (_,Under q b) <- ways]
+           unders = [q | (_,Under q _) <- ways]
            covered = [Dup 1 x | (x,Covered) <- ways]
-           dups b = [Dup 1 x | (x,Under _ b') <- ways, b' == b]
        (ps,give,giveNone) <- case ru of
                                Nothing -> return ([],Free r (Jump j [] []),Jump j [] [])
                                Just x -> do t@(VReuse _ n desc) <- liftE (dropRuCredit g z)
                                             return ([(x,Owned,t)],Jump j [] [Var r],Jump j [] [NoReuse n desc])
        g' <- liftE (unboxRuGamma g z)
-       taken <- withGamma g' (dropExcept (moved ++ nub (map fst unders)) p s
-                  (compose covered (compose [compose (dups b) . Drop b | b <- nub (map snd unders)] give)))
+       taken <- withGamma g' (dropExcept (moved ++ unders) p s (compose covered (underLevels ways give)))
        unique <- dsE (UnboxRu z taken)
        let shared = compose (map (Dup 1 . fst) ways) (Drop z giveNone)
        body <- bind [(x,V t) | (x,_,t) <- ps] (dsE e)
