@@ -289,6 +289,18 @@ jumpTargets expr
 
 -- free variables
 
+-- The variables that a join point with parameters `xs` and body `e` captures: the free
+-- variables of the body that are not descendants of a parameter, and the captures (`caps`)
+-- of the join points that the body jumps to.
+joinCaptures :: (Name -> S.Set Path) -> [Path] -> VExpr -> S.Set Path
+joinCaptures caps xs e
+  = S.unions (S.filter (\y -> not (any (y `within`) xs)) (fvE e) : map caps (S.toList (jumpTargets e)))
+
+-- The captures of a group of recursive join points: those of all bodies, which jump only
+-- within the group.
+joinRecCaptures :: [JoinDef] -> S.Set Path
+joinRecCaptures ds = S.unions [joinCaptures (const S.empty) [x | (x,_,_) <- ps] e | JoinDef _ _ ps e <- ds]
+
 fvA :: AVal -> S.Set Path
 fvA val
   = case val of

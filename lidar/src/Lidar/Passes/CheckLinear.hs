@@ -100,7 +100,7 @@ import Control.Monad( unless, when, forM_, foldM )
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, fvE, jumpTargets, sameBlock, sibling, stepsFrom, within )
+import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
@@ -630,8 +630,8 @@ checkE env g js q expr
       -- the captured variables that are not descendants of other captured variables, including those
       -- of the join points that the body jumps to
       Join j _ ps e1 e2
-                        -> do let fvs = S.toList (S.union (fvE e1 `S.difference` S.fromList [x | (x,_,_) <- ps])
-                                                           (S.fromList [x | (_,cs,_) <- M.elems (M.restrictKeys js (jumpTargets e1)), (x,_) <- cs]))
+                        -> do let fvs = S.toList (joinCaptures (\k -> maybe S.empty (\(_,cs,_) -> S.fromList (map fst cs)) (M.lookup k js))
+                                                                [x | (x,_,_) <- ps] e1)
                               tr <- get
                               let xs = [x | x <- fvs, not (trivialVar env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                                   -- the captures by their keys: one for each key (a cast `z.cast` is all
@@ -648,7 +648,7 @@ checkE env g js q expr
       -- bodies, like those of functions, in which only the group is in scope, and whose
       -- captures (those of all bodies) are borrowed: every jump lends them
       JoinRec _ ds e
-        -> do let fvs = S.toList (S.unions [S.filter (\y -> not (any (y `within`) [x | (x,_,_) <- ps])) (fvE e1) | JoinDef _ _ ps e1 <- ds])
+        -> do let fvs = S.toList (joinRecCaptures ds)
                   caps = [(x,Borrowed) | x <- fvs, not (trivialVar env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                   group = M.fromList [(j,([m | (_,m,_) <- ps],caps,False)) | JoinDef j _ ps _ <- ds]
               forM_ ds $ \(JoinDef _ _ ps e1) -> closed (params env ps ++ caps) (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) group q e1)

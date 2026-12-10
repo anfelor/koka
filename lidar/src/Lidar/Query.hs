@@ -20,7 +20,7 @@ import Control.Monad( zipWithM_, unless, when, forM_ )
 import Lidar.Name
 import Prettyprinter( Pretty )
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, boxTag, child, destructAOf, destructVOf, dsAlts, dsScrut, fvA, fvE, fvV, holes, jumpTargets, within )
+import Lidar.Traversal( bindersE, boxTag, child, destructAOf, destructVOf, dsAlts, dsScrut, fvA, fvE, fvV, holes, joinCaptures, joinRecCaptures, within )
 import Lidar.Types
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), Q, funSig, dataBody, lazySides, openFields, boxContents, reuseSize, noHeapCredit )
@@ -160,12 +160,12 @@ inferExpr env g js expr
                                 joinDescriptions j ps
                                 t <- inferE env (bindAll [(x,V p) | (x,_,p) <- ps] g) js e1
                                 unbound tvs (ftv t ++ ftvCtx g e1)
-                                let caps = S.unions (S.difference (fvE e1) (S.fromList xs) : [cs | (cs,_,_,_) <- M.elems (M.restrictKeys (jsPoints js) (jumpTargets e1))])
+                                let caps = joinCaptures (\k -> maybe S.empty (\(cs,_,_,_) -> cs) (M.lookup k (jsPoints js))) xs e1
                                 t <$ checkE env g js{ jsPoints = M.insert j (caps,tvs,[p | (_,_,p) <- ps],t) (jsPoints js) } e2 t
       -- only the group is in scope in its bodies (their captures are borrowed, see `CheckLinear`)
       JoinRec t ds e
         -> do let xss = [[x | (x,_,_) <- ps] | JoinDef _ _ ps _ <- ds]
-                  caps = S.unions [S.filter (\y -> not (any (y `within`) xs)) (fvE e1) | (xs,JoinDef _ _ _ e1) <- zip xss ds]
+                  caps = joinRecCaptures ds
               unless (S.disjoint caps (S.fromList (bindersE e)) && not (any (\y -> any (y `within`) (concat xss)) caps))
                 (Left ("recursive join points " ++ show (map joinName ds) ++ " capture a variable that is bound again in their scope"))
               forM_ ds $ \(JoinDef j tvs ps e1) -> joinDescriptions j ps >> unbound tvs (ftv t ++ ftvCtx g e1)

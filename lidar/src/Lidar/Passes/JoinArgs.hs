@@ -58,7 +58,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, jumpArgs, jumpTargets, lamsV, within )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within )
 import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
 joinArgsProgram :: Program -> Program
@@ -92,7 +92,7 @@ jaE decl joins outer scope expr
       -- a borrowed parameter that the entry jumps (from the scope and the other bodies of the
       -- group) pass the same variable to, and the jumps in its body the parameter itself
       JoinRec t ds e0
-        -> let caps = S.unions [fvE b `S.difference` S.fromList [x | (x,_,_) <- ps] | JoinDef _ _ ps b <- ds]
+        -> let caps = joinRecCaptures ds
                group = M.fromList [(joinName d,caps) | d <- ds]
                ds1 = [d{ joinBody = jaE decl group outer (scopeOf [x | (x,_,_) <- joinParams d]) (joinBody d) } | d <- ds]
                e0' = jaE decl (M.union group joins) outer scope e0
@@ -109,8 +109,7 @@ jaE decl joins outer scope expr
            in JoinRec t ds2 (uncaptured e0')
       Join j tvs ps e1 e0
         -> let e1' = jaE decl joins outer (bindScope [x | (x,_,_) <- ps] scope) e1
-               bodyVars = S.unions (fvE e1' : M.elems (M.restrictKeys joins (jumpTargets e1')))
-               caps = bodyVars `S.difference` S.fromList [x | (x,_,_) <- ps]
+               caps = joinCaptures (\k -> M.findWithDefault S.empty k joins) [x | (x,_,_) <- ps] e1'
                e0' = jaE decl (M.insert j caps joins) outer scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
@@ -123,7 +122,7 @@ jaE decl joins outer scope expr
                args = transpose (jumpArgs j e2') ++ repeat []
                -- for each parameter, the variable that every jump passes to it
                invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, inScope y scope', not (readIn scope' y), S.notMember y bound
-                                                     , not (belowAny bodyVars y), not (fieldsOutside y), capturable y = Just y
+                                                     , not (belowAny caps y), not (fieldsOutside y), capturable y = Just y
                invariant _ _ = Nothing
                ys = once (zipWith invariant ps args)
                -- the description of every credit that the jumps pass to a credit without one
