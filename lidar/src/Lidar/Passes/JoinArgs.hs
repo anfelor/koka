@@ -15,7 +15,9 @@
   when it reuses the credit.
 
   The variable must be in scope at the join point and not be bound in its body or scope:
-  every jump then passes the same one. No path below it may be in scope at the join point,
+  every jump then passes the same one. If the body already uses that variable or an
+  ancestor, keep the parameter: consuming the parameter must leave that use live.
+  No path below it may be in scope at the join point,
   as the body would bind that path again when it reads the parameter. It is captured for
   one parameter only: two parameters that receive it hold two references (the jumps
   duplicate it), and the body would bind the same paths of both. A field that the branches read themselves is first
@@ -110,8 +112,10 @@ jaE decl outer scope expr
                scope' = M.union (scopeOf [y | (y,_,_) <- hoisted]) scope
                bound = S.fromList (bindersE e1' ++ bindersE e2')
                args = transpose (jumpArgs j e2') ++ repeat []
+               bodyVars = fvE e1'
                -- for each parameter, the variable that every jump passes to it
-               invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, M.member y scope', not (readIn scope' y), S.notMember y bound, not (fieldsOutside y), capturable y = Just y
+               invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, M.member y scope', not (readIn scope' y), S.notMember y bound
+                                                     , not (belowAny bodyVars y), not (fieldsOutside y), capturable y = Just y
                invariant _ _ = Nothing
                ys = once (zipWith invariant ps args)
                -- the description of every credit that the jumps pass to a credit without one
