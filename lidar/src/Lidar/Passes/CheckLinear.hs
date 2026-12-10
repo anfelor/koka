@@ -80,6 +80,8 @@
   references as the body consumes (Γ_c is a multiset). The jumps use them in the same way, so a `let` before the join point is unique if the body uses its variable as
   unique. A recursive join point captures its variables only borrowed, as its body may run
   any number of times. A jump is checked like a call that also passes the captured variables.
+  A uniqueness test leaves no use for the jump to repeat, so it needs a capture that is owned
+  where the join point is defined.
 
   Descriptions need no check here: a root is bound only once in a definition (`CheckTypes`)
   and the variables at its paths always denote its descendants, so a name in a description denotes
@@ -104,8 +106,11 @@ import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
 import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
--- A join capture may be passed even as unique. Keep its enclosing mode as well:
--- it determines how many references to count when only a trivial alternative returns.
+-- A join capture may be passed even as unique, so its uses are checked as if it were
+-- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
+-- enclosing mode as well for the checks that leave no use behind for the jump: it determines
+-- how many references to count when only a trivial alternative returns, and whether a
+-- uniqueness test of it is allowed.
 data Owner = Bound Mode | Capture Mode
 
 enclosingMode :: Owner -> Mode
@@ -446,7 +451,9 @@ childMode tr z m x
   | otherwise = m
 
 -- the mode of a variable: its mode as a descendant of the longest variable on its path that is
--- an owner
+-- an owner. A join capture counts as unique: a unique use of it makes `captured` pass it as
+-- unique, so the jump uses it as unique in the enclosing scope, and an owned use makes the jump
+-- consume it there; borrowed uses and dups are allowed at any mode.
 ownerMode :: Path -> L Mode
 ownerMode = modeOf available
   where
@@ -658,8 +665,10 @@ checkE env g js q expr
       Free r e -> before (consume env g r) (checkE env g js q e)
       Dup n x e -> do liftE (inferVar g x >>= checkDupType)
                       before (useVar env g Borrowed (-n) True x) (checkE env g js q e)
-      -- the test reads the variable without borrowing it, which is unique in the first branch
-      IsUnique x e1 e2 -> do m <- ownerMode x
+      -- the test reads the variable without borrowing it, which is unique in the first branch.
+      -- The first branch does not report a unique use, so a join capture needs an owned
+      -- enclosing mode here already.
+      IsUnique x e1 e2 -> do m <- modeOf enclosingMode x
                              when (m == Borrowed) (fail ("uniqueness test of a variable that is not owned: " ++ show x))
                              z <- keyOf x
                              u1 <- checkE env (uniqueGamma g x) js q e1
