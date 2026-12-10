@@ -26,9 +26,17 @@
   The shared branch is the original code. If `e` allocates a block of the same size, `Reuse`
   passes the credit to the join point instead of freeing it.
 
-  As in Koka's Parc, a descendant that is under a pointer in the contents is duplicated in the
-  unique branch as well, and the box on the way to it is dropped, which is specialized in turn: the
-  unique branch of a nested pattern reuses the inner block too.
+  Perceus reaches a descendant in the contents of an inner box one level at a time: it
+  duplicates the pointer `q` to the inner box `b` in the contents of `z`, and settles `q` after
+  the drop of `z`:
+
+    dup ȳ; dup q; drop z; dup x̄; drop b; e   ~>   dup ȳ; dup x̄; drop z; e
+
+  Where `b` is still dropped plainly (`Reuse` did not use its block), the levels are fused
+  first, from the inside out, as on the right. Then, as in Koka's Parc, a descendant that is
+  under a pointer in the contents is duplicated in the unique branch as well, and the box on
+  the way to it is dropped, which is specialized in turn: the unique branch of a nested pattern
+  reuses the inner block too.
 
   A `let r = drop-reuse z in e` is specialized in the same way, except that the join point takes
   the block as a credit, which the shared branch leaves empty:
@@ -47,10 +55,11 @@ module Lidar.Passes.DropSpec( dropSpecProgram ) where
 
 import qualified Data.Map as M
 import Control.Monad( foldM, guard )
+import Data.Functor.Identity( runIdentity )
 import Data.List( nub, partition )
 import Lidar.Syntax
 import Lidar.Build( compose )
-import Lidar.Traversal( child, fieldsAt, stepsFrom, within )
+import Lidar.Traversal( child, descendAll, fieldsAt, sameBlock, stepsFrom, within )
 import Lidar.Passes.Common( trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, M, ask, evalM, liftE, local, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
@@ -67,7 +76,25 @@ withGamma :: Gamma -> D a -> D a
 withGamma g = local (\(env,_) -> (env,g))
 
 dropSpecProgram :: Program -> (Program,[String])
-dropSpecProgram prog = perBody (\d -> evalM (dsE (defBody d)) (envOf prog,defGamma d) (freshFor d)) prog
+dropSpecProgram prog = perBody (\d -> evalM (dsE (fuse (defBody d))) (envOf prog,defGamma d) (freshFor d)) prog
+
+-- Fuse the levels of a nested transfer whose inner box is dropped plainly (see the top): the
+-- dups of the inner transfer take the place of that of its pointer `q`.
+fuse :: VExpr -> VExpr
+fuse = runIdentity . go
+  where
+    go e = fuseAt <$> descendAll (const go) e
+    fuseAt expr
+      = case dupsThenDrop expr of
+          Just (ys,z,ru,rest)
+            | Just (xs,b,e) <- plainDrop rest
+            , (before,_:after) <- break (\q -> q `within` child z SContents && boxOf q b) ys
+            -> fuseAt (compose (map (Dup 1) (before ++ xs ++ after)) (maybe (Drop z) (DropRu z) ru e))
+          _ -> expr
+    plainDrop (Dup 1 x e) = (\(xs,b,r) -> (x:xs,b,r)) <$> plainDrop e
+    plainDrop (Drop b e) = Just ([],b,e)
+    plainDrop _ = Nothing
+    boxOf q b = b `within` q && take 1 (stepsFrom q b) == [SDeref] && all sameBlock (stepsFrom q b)
 
 dsE :: VExpr -> D VExpr
 dsE expr
@@ -90,11 +117,13 @@ transferOf g expr
        s <- either (const Nothing) Just (inferAVar g z >>= boxContents)
        _ <- either (const Nothing) Just (reuseSize s)
        return (others,inside,z,s,ru,e)
-  where
-    dupsThenDrop (Dup 1 x e) = (\(xs,z,ru,r) -> (x:xs,z,ru,r)) <$> dupsThenDrop e
-    dupsThenDrop (Drop z e) = Just ([],z,Nothing,e)
-    dupsThenDrop (DropRu z r e) = Just ([],z,Just r,e)
-    dupsThenDrop _ = Nothing
+
+-- the dups before a drop or drop-reuse
+dupsThenDrop :: VExpr -> Maybe ([Path],Path,Maybe Path,VExpr)
+dupsThenDrop (Dup 1 x e) = (\(xs,z,ru,r) -> (x:xs,z,ru,r)) <$> dupsThenDrop e
+dupsThenDrop (Drop z e) = Just ([],z,Nothing,e)
+dupsThenDrop (DropRu z r e) = Just ([],z,Just r,e)
+dupsThenDrop _ = Nothing
 
 -- How the unique branch takes a duplicated descendant of the contents
 data Way = Moved             -- passed on

@@ -32,7 +32,11 @@
     once `z` is destructured), and a pointer duplicates its topmost live descendants and is
     dropped. Where these are in the contents of a box `y` on the way to them (an alias of `z`
     or `z` itself), `y` is dropped instead, which drop specialization turns into a move of the
-    duplicated descendants (and `y` into a reuse credit) if `y` is unique.
+    duplicated descendants (and `y` into a reuse credit) if `y` is unique. One level at a
+    time: a descendant in the contents of a further box, under a pointer `q` in the contents
+    of `y`, is not duplicated itself, but `q` is, and settled after the drop of `y`, so that
+    `Reuse` sees a drop of each box. Drop specialization fuses the levels again where it did
+    not use the inner block.
   So a test such as `is-red(r)` does not duplicate `r`, and a nested pattern reuses the inner
   block where the outer value is dead.
 
@@ -71,6 +75,8 @@ import qualified Data.Set as S
 import Control.Monad( foldM, unless )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( runIdentity )
+import Data.List( nub )
+import Data.Maybe( fromMaybe )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
@@ -286,7 +292,9 @@ enter pe live es body
 -- that are not bound), another non-pointer to its bound children. Otherwise its topmost live
 -- descendants are duplicated and `z` is dropped; or, if they are in the contents of a box on
 -- the way to them (an alias of `z` or `z` itself), the box is dropped instead, which drop
--- specialization turns into a move of the duplicated descendants if the box is unique.
+-- specialization turns into a move of the duplicated descendants if the box is unique. A
+-- descendant in the contents of a box under a pointer `q` in those contents hands over through
+-- `q`: `q` is duplicated in its place, and settled after the drop.
 settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
@@ -297,15 +305,25 @@ settle pe live z body
            projectAll (scopeOf []) z missing <$> enter (bind pe [(y,V s) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
          _ -> do let xs = topBelow z live
-                 ys <- dupsOf pe xs
-                 body' <- case [p | x <- xs, Just p <- [contentsOn x]] of
-                            (Path r ss:_) -> return (Drop (Path r (init ss)) body)
-                            [] -> dropNames pe [z] body
-                 return (compose (map (Dup 1) ys) body')
+                 case [p | x <- xs, Just p <- [contentsOn z x]] of
+                   p@(Path r ss):_ -> do
+                     let handed = [(x,q) | x <- xs, x `within` p, Just q <- [pointerAbove p x]]
+                         qs = nub (map snd handed)
+                     ys <- dupsOf pe (nub [fromMaybe x (lookup x handed) | x <- xs])
+                     body' <- foldM (\e q -> settle pe live q e) body (reverse qs)
+                     return (compose (map (Dup 1) ys) (Drop (Path r (init ss)) body'))
+                   [] -> do ys <- dupsOf pe xs
+                            compose (map (Dup 1) ys) <$> dropNames pe [z] body
   where
-    contentsOn x = case break (not . keepsPtr) (stepsFrom z x) of
-                     (as,SContents:_) -> Just (foldl child z (as ++ [SContents]))
-                     _ -> Nothing
+    -- the contents of the box on the way from `y` to `x`
+    contentsOn y x = case break (not . keepsPtr) (stepsFrom y x) of
+                       (as,SContents:_) -> Just (foldl child y (as ++ [SContents]))
+                       _ -> Nothing
+    -- the pointer in the contents `p` on the way to `x`, if `x` is in the contents of its box
+    pointerAbove p x = case break (== SDeref) (stepsFrom p x) of
+                         (as,_:_) | let q = foldl child p as, Just _ <- contentsOn q x
+                                  , M.member q (peGamma pe), ownable pe q -> Just q
+                         _ -> Nothing
 
 -- Discard variables using their types, expanding unboxed aggregates into moves. An
 -- aggregate whose children are bound is discarded by discarding its children. A product
