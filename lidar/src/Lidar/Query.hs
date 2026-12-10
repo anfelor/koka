@@ -161,7 +161,16 @@ inferExpr env g js expr
                                 t <- inferE env (bindAll [(x,V p) | (x,_,p) <- ps] g) js e1
                                 unbound tvs (ftv t ++ ftvCtx g e1)
                                 let caps = joinCaptures (\k -> maybe S.empty (\(cs,_,_,_) -> cs) (M.lookup k (jsPoints js))) xs e1
-                                t <$ checkE env g js{ jsPoints = M.insert j (caps,tvs,[p | (_,_,p) <- ps],t) (jsPoints js) } e2 t
+                                    points = M.insert j (caps,tvs,[p | (_,_,p) <- ps],t) (jsPoints js)
+                                checkTy (V t)
+                                -- The two exits may forget different refinements of their result.
+                                let checkExit = case e2 of
+                                                  Ret v -> expectVal env v
+                                                  _ -> expectV env
+                                    result u | Right () <- checkExit t u = return t
+                                             | Right () <- expectV env u t = return u
+                                             | otherwise = branches env [return t, return u]
+                                inferE env g js{ jsPoints = points } e2 >>= result
       -- only the group is in scope in its bodies (their captures are borrowed, see `CheckLinear`)
       JoinRec t ds e
         -> do let xss = [[x | (x,_,_) <- ps] | JoinDef _ _ ps _ <- ds]
@@ -434,10 +443,12 @@ checkA env g val t = inferA env g val >>= expect t
 
 checkV :: Env -> Gamma -> VVal -> VType -> Q ()
 checkV env g val t = do checkTy (V t)
-                        case (val,t) of
-                          -- an empty credit satisfies every description
-                          (NoReuse n _, VReuse MaybeEmpty m _) | n == m -> () <$ inferV env g val
-                          _ -> inferV env g val >>= expectV env t
+                        inferV env g val >>= expectVal env val t
+
+expectVal :: Env -> VVal -> VType -> VType -> Q ()
+-- An empty credit satisfies every description.
+expectVal _ (NoReuse n _) (VReuse MaybeEmpty m _) _ | n == m = return ()
+expectVal env _ t u = expectV env t u
 
 -- the checks of a type at the top: its descriptions, and where it has `?`
 checkTy :: Ty -> Q ()
