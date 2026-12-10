@@ -419,12 +419,15 @@ percExpr pe live expr
       Plug c v -> operation pe live [(Unique,c),(Owned,v)] (\[c',v'] -> Plug c' v')
       CtxCopy c -> operation pe live [(Owned,c)] (\[c'] -> CtxCopy c')
       Memoize c d i v -> operation pe live [(Owned,c),(Owned,v)] (\[c',v'] -> Memoize c' d i v')
-      -- a body that holds references to its captures, which every jump passes
+      -- a body that holds references to its captures, which every jump passes. A join point
+      -- that no jump reaches (`Simplify` can leave one, or this pass, by removing another) is
+      -- removed: its captures are dropped before it, by aliases in scope in its body.
       Join j tvs ps e1 e2
         -> do let cs = captures pe ps e1
                   pe1 = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
               e1' <- closed pe1 (ownedParams (peEnv pe) ps ++ filter (ownable pe) cs) e1
-              fmap (Join j tvs ps e1') <$> percE pe{ peJoins = M.insert j ([m | (_,m,_) <- ps],cs) (peJoins pe) } live e2
+              (u,e2') <- percE pe{ peJoins = M.insert j ([m | (_,m,_) <- ps],cs) (peJoins pe) } live e2
+              return (u,if S.member j (jumpTargets e2') then Join j tvs ps e1' e2' else e2')
       -- closed bodies, in which only the group is in scope
       JoinRec t ds e
         -> do let group = M.fromList [(j,([m | (_,m,_) <- ps],[])) | JoinDef j _ ps _ <- ds]
