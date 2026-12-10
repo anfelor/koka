@@ -70,7 +70,7 @@ import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, renamePath, someVal, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
@@ -205,14 +205,15 @@ restsE env g expr
            tags <- case t of
                      A (ASum ts) -> return (map fst ts)
                      _ -> fail ("the default of a case is not a boxed sum: " ++ show r)
-           let moved y e = let y' = if y `within` z then foldl child r (stepsFrom z y) else y
-                           in (y', renamePath y y' e)
-               alts' = [(i,y',e') | (i,y,e) <- alts, i `elem` tags, let (y',e') = moved y e]
+           let alts' = [alt | alt@(i,_,_) <- alts, i `elem` tags]
                left = [i | i <- tags, i `notElem` [j | (j,_,_) <- alts']]
+               -- Retarget the binders in the enclosing scope: children of r may
+               -- already be bound. The type of r supplies its remaining tags above.
+               retarget = substEIn (M.map (const Nothing) g)
            case (alts',def) of
-             ([], Just (d,e)) -> return (renamePath d r e)
+             ([], Just (d,e)) -> return (retarget (valueAt (M.singleton d (Var r))) e)
              ([], Nothing) -> fail ("a case without alternatives in the default of a case: " ++ show z)
-             _ -> return (CaseA r alts' (if null left then Nothing else uncurry moved <$> def))
+             _ -> return (retarget (const Nothing) (CaseA r alts' (if null left then Nothing else def)))
 
 shadow :: [Path] -> M.Map Path a -> M.Map Path a
 shadow xs sub = foldr M.delete sub xs
