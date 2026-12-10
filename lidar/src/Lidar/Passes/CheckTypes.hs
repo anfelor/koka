@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Whole-program type validation; Query implements the typing rules.
-module Lidar.Passes.CheckTypes( checkProgram, checkTypes, checkTypeVars ) where
+module Lidar.Passes.CheckTypes( checkProgram, checkTypes ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -114,11 +114,11 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
       OpenCon _ ts ws -> concatMap at ts ++ concatMap vt ws
       _ -> getConst (descendA (const (Const [])) (Const . avTypes) (Const . vt) a)
 
--- The typing rules hold before the variables are named by their paths, so the
--- elaborated program is checked for types only.
+-- The typing rules and the scoping of type variables hold before the variables are named by
+-- their paths, so the elaborated program is checked for these only, not by `checkPaths`.
 checkTypes :: Program -> [String]
 checkTypes prog
-  = [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkDef (envOf prog) d]]
+  = [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
 
 -- The variables are named by their paths (see `Syntax.Path`): the binder of a destructuring
 -- of a variable is the variable followed by the step of the form, every other binder is a
