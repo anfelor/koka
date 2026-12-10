@@ -43,7 +43,7 @@ import Lidar.Build( K, compose, prodVal )
 import Lidar.Env( M, evalM, asks, local, get, put )
 import Lidar.Types( Types(alphaEq), vtInt, vtString, withToken, unToken, tokenParam )
 import Lidar.Layout( isEnum )
-import Lidar.Traversal( child, within, fvV )
+import Lidar.Traversal( child, restStep, within, fvV )
 import Lidar.Elab.Representation( boxA, shapeLeaves, leafCons, injA, caseSum, conValue )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls
@@ -674,7 +674,7 @@ elabCases res tname x alts
                     caseSum mp r excl
                       = do let ex = [a | a@(i,_) <- sortOn fst explicit, i `notElem` excl]
                                done = excl ++ map fst ex
-                               d = child r SRest
+                               d = child r (restStep (map fst ex))
                                inDefault = case mp of
                                              Just p -> local (\c -> c{ cRests = M.insert x (Rest p d done) (cRests c) })
                                              Nothing -> id
