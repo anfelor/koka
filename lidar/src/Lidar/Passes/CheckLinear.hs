@@ -395,7 +395,10 @@ branches us
                        unless (M.null (relevant (minus tr (uNet u) (uNet u'))))
                          (fail ("branches consume different variables: " ++ show (M.toList (uNet u)) ++ " vs. " ++ show (M.toList (uNet u'))))
                      joined (uNet u) False
-      [] -> joined M.empty (not (null us))
+      -- Even a diverging join must capture the references that its body consumes.
+      -- Its alternatives may consume different numbers, since none returns.
+      [] -> do tr <- get
+               joined (foldr (upper tr . M.filter (> 0) . uNet) M.empty us) (not (null us))
   where
     joined :: Counts -> Bool -> L Use
     joined c d = do tr <- get
