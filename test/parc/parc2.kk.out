@@ -25,10 +25,5 @@ import std/core/console = std/core/console pub = "";
 import std/core = std/core = "";
 pub fun test : forall<a> (x : list<a>) -> list<a>
  = fn(x: list<0>){
- match (x) {
- (std/core/types/Nil() : (list<a>) )
- -> x;
- _
- -> std/core/@unroll-xxx((std/core/types/@dup(x)), x);
- };
+ std/core/append((std/core/types/@dup(x)), x);
  };

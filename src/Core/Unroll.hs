@@ -54,6 +54,7 @@ import qualified Core.Core as Core
 import Core.Pretty
 import Core.CoreVar
 import Core.Uniquefy
+import Core.BindingGroups( regroup )
 
 trace s x =
   Lib.Trace.trace s
@@ -77,49 +78,67 @@ unrollDefGroups dgs
   = do xss <- mapM unrollDefGroup dgs
        return (concat xss)
 
+-- A recursive group can contain definitions outside its cycles (like the wrapper of a
+-- TRMC worker), which should call the unrolled wrappers rather than the workers.
+-- Those stay recursive groups of their own, as they may precede definitions they call.
 unrollDefGroup :: DefGroup -> Unroll DefGroups
-unrollDefGroup (DefRec [def])
-  = unrollRecDef def
+unrollDefGroup (DefRec defs)
+  = do xss <- mapM unrollScc (regroup defs)
+       return (concat xss)
 
 unrollDefGroup dg
  = return [dg]
 
-unrollRecDef :: Def -> Unroll [DefGroup]
+-- Every member of a group (such as a function and its monadic continuations) can be
+-- unrolled; the wrappers follow the group.
+unrollScc :: DefGroup -> Unroll DefGroups
+unrollScc (DefRec defs)
+  = do unrolled <- mapM unrollRecDef defs
+       let sub = [(defTName def, rvar) | (def, Just (rvar,_,_)) <- zip defs unrolled]
+           -- the members of the group call the workers of the unrolled ones
+           subst d = d{ defExpr = sub |~> defExpr d }
+           worker def = maybe def (\(_,rdef,_) -> rdef)
+       return (if null sub then [DefRec defs]
+                else DefRec (map subst (zipWith worker defs unrolled)) :
+                     [DefNonRec (subst ddef) | Just (_,_,ddef) <- unrolled])
+
+unrollScc (DefNonRec def)
+ = return [DefRec [def]]
+
+-- A member of a recursive group that is unrolled becomes a worker, which the group
+-- calls through the given variable, and a wrapper.
+unrollRecDef :: Def -> Unroll (Maybe (Expr,Def,Def))
 unrollRecDef def
   = withCurrentDef def $
     do -- traceDoc $ \penv -> text "enter def"
-       dgs <- case defExpr def of
-                Lam pars eff body
-                  -> unrollBody def [] pars eff body
-                TypeLam tpars (Lam pars eff body)
-                  -> unrollBody def tpars pars eff body
-                _ -> return []
-       return (if null dgs then [DefRec [def]] else dgs)
+       case defExpr def of
+         Lam pars eff body
+           -> unrollBody def [] pars eff body
+         TypeLam tpars (Lam pars eff body)
+           -> unrollBody def tpars pars eff body
+         _ -> return Nothing
 
-unrollBody :: Def -> [TypeVar] -> [TName] -> Effect -> Expr -> Unroll [DefGroup]
+unrollBody :: Def -> [TypeVar] -> [TName] -> Effect -> Expr -> Unroll (Maybe (Expr,Def,Def))
 unrollBody def tpars pars eff body
   = case body of
       Case exprs (branches@((Branch pats _):(_:_)))  | all (\x -> costExpr x == 0) exprs   -- todo: allow more (total) expressions?
         -> case extractNonRecBranches (defTName def) [] branches of
              (nonrecbs,recbs) | length nonrecbs > 0 && length recbs > 0
                -> do -- unrollTrace "do unroll"
-                     let dname = defTName def
-                     rname <- uniqueTNameFrom dname
-                     let info = InfoArity (length tpars) (length pars)
-                         sub  = [(dname, Var rname info)]
-                         rdef = def{ defName = getName rname, defExpr = (sub |~> defExpr def), defVis = Private }
-
-                         rcall = App (makeTypeApp (Var rname info) [TVar tv | tv <- tpars]) [Var v InfoNone | v <- pars]
+                     rname <- uniqueTNameFrom (defTName def)
+                     let rvar  = Var rname (InfoArity (length tpars) (length pars))
+                         rcall = App (makeTypeApp rvar [TVar tv | tv <- tpars]) [Var v InfoNone | v <- pars]
                          wild = Branch (map (\_ -> PatWild) pats) [Guard exprTrue rcall]
                          mkFun b = (if null tpars then id else TypeLam tpars) (Lam pars eff b)
+                         rdef = def{ defName = getName rname, defVis = Private }
                          ddef = def{ defExpr = mkFun (Case exprs (nonrecbs ++ [wild])), defInline = InlineAlways,
                                      defDoc = "// unrolling of singleton matches of " ++ show (getName rname) ++ "\n" }
                      -- verboseDoc $ \penv -> text ("unroll " ++ show (defName ddef) ++ "  (to " ++ show (defName rdef) ++ ")")
-                     return [DefRec [rdef], DefNonRec ddef]
+                     return (Just (rvar,rdef,ddef))
              _ -> do -- unrollTrace "no unroll"
-                     return []
+                     return Nothing
       -- todo: allow (small) let bindings?
-      _ -> return []
+      _ -> return Nothing
 
 
 

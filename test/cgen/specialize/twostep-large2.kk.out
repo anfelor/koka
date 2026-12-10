@@ -11,12 +11,10 @@ cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<list<list<int>>>
 cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<list<int>>
 cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<int>
 cgen/specialize/twostep-large2/@lift-xxx: (list<int>) -> list<int>
-cgen/specialize/twostep-large2/@lift-xxx: (list<int>) -> list<int>
 cgen/specialize/twostep-large2/@lift-xxx: () -> int
 cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<list<list<int>>>
 cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<list<int>>
 cgen/specialize/twostep-large2/@lift-xxx: (int, int) -> list<int>
-cgen/specialize/twostep-large2/@lift-xxx: (list<int>) -> list<int>
 cgen/specialize/twostep-large2/@lift-xxx: (list<int>) -> list<int>
 cgen/specialize/twostep-large2/@lift-xxx: forall<a,e> (f : () -> e a, int, int) -> e list<a>
 cgen/specialize/twostep-large2/@mlift-xxx: forall<a,e> (a, list<a>) -> e list<a>

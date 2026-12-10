@@ -30,7 +30,7 @@ import Core.Simplify( simplifyDefs )
 import Core.Uniquefy( uniquefy )
 import Core.FunLift( liftFunctions )
 import Core.Inline( inlineDefs  )
-import Core.Inlines( Inlines, inlinesFilter, inlinesExtends, extractInlineDefGroups)
+import Core.Inlines( Inlines, inlinesEmpty, inlinesFilter, inlinesExtends, extractInlineDefGroups)
 import Core.Monadic( monTransform )
 import Core.MonadicLift( monadicLift )
 import Core.Specialize( specialize, extractSpecializeDefs )
@@ -70,11 +70,6 @@ coreOptimize flags newtypes gamma inlines coreProgram
             simplifyX dupMax = simplifyDefs penv False {-unsafe-} ndebug (simplify flags) dupMax
             simplifyDupN     = when (simplify flags >= 0) $ simplifyX (simplifyMaxDup flags)
             simplifyNoDup    = simplifyX 0
-
-        -- unroll recursive definitions (before inline so generated wrappers can be inlined)
-        when (optUnroll flags > 0) $
-          do unrollDefs penv (optUnroll flags)
-        -- traceDefGroups flags "unrolled"
 
         -- inline: inline local definitions more aggressively (2x)
         when (optInlineMax flags > 0) $
@@ -172,6 +167,11 @@ coreLowerUnsafe flags uniq core
 
         -- remove remaining open calls and identity externals; this may change effect types
         simplifyDefs penv True {-unsafe-} ndebug (simplify flags) 0
+
+        -- unroll recursive definitions and inline the generated wrappers
+        when (optUnroll flags > 0) $
+          do unrollDefs penv (optUnroll flags)
+             inlineDefs penv 0 inlinesEmpty
 
         -- final simplification
         when (simplify flags >= 0) $
