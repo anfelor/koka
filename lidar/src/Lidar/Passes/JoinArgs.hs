@@ -59,7 +59,7 @@ import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
 import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, jumpArgs, jumpTargets, lamsV, within )
-import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope, bindScope, defScope, scopeOf, substEIn, substJump, valueAt )
+import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
 joinArgsProgram :: Program -> Program
 joinArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) M.empty S.empty (defScope d) (defBody d) } | d <- progDefs prog] }
@@ -99,7 +99,7 @@ jaE decl joins outer scope expr
                bound = S.fromList (concatMap bindersE (e0' : map joinBody ds1))
                args j es = transpose (concatMap (jumpArgs j) es) ++ repeat []
                invariant tvs (x,Borrowed,t1) vs@(Var y : _) ws
-                 | all (== Var y) vs, all (== Var x) ws, S.member y scope, not (readIn scope y), S.notMember y bound, not (fieldsOutside y), capturable y
+                 | all (== Var y) vs, all (== Var x) ws, inScope y scope, not (readIn scope y), S.notMember y bound, not (fieldsOutside y), capturable y
                  , all (`notElem` tvs) (ftv t1) = Just y
                invariant _ _ _ _ = Nothing
                yss = [once $ zipWith3 (invariant tvs) ps (args j (e0' : [joinBody d' | d' <- ds1, joinName d' /= j])) (args j [body])
@@ -114,21 +114,21 @@ jaE decl joins outer scope expr
                e0' = jaE decl (M.insert j caps joins) outer scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
-               hoisted = [(y,p,i) | ((_,Owned,_),Var y : vs) <- zip ps args0, all (== Var y) vs, S.notMember y scope
+               hoisted = [(y,p,i) | ((_,Owned,_),Var y : vs) <- zip ps args0, all (== Var y) vs, not (inScope y scope)
                                   , y `notElem` bindersE e1', rs@((p,i):_) <- [readsOf y e0'], all (== (p,i)) rs
-                                  , length rs == length (filter (== y) (bindersE e0')), S.member p scope]
+                                  , length rs == length (filter (== y) (bindersE e0')), inScope p scope]
                e2' = unread (S.fromList [y | (y,_,_) <- hoisted]) e0'
                scope' = bindScope [y | (y,_,_) <- hoisted] scope
                bound = S.fromList (bindersE e1' ++ bindersE e2')
                args = transpose (jumpArgs j e2') ++ repeat []
                -- for each parameter, the variable that every jump passes to it
-               invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, S.member y scope', not (readIn scope' y), S.notMember y bound
+               invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, inScope y scope', not (readIn scope' y), S.notMember y bound
                                                      , not (belowAny bodyVars y), not (fieldsOutside y), capturable y = Just y
                invariant _ _ = Nothing
                ys = once (zipWith invariant ps args)
                -- the description of every credit that the jumps pass to a credit without one
                describe (x,m,VReuse f n Nothing) vs
-                 | (p:qs) <- [descOf v | v <- vs, not (isNoReuse v)], all (== p) qs, Just d <- p, inScope d
+                 | (p:qs) <- [descOf v | v <- vs, not (isNoReuse v)], all (== p) qs, Just d <- p, described d
                  = (x,m,VReuse f n (Just d))
                describe p _ = p
                descOf v = case v of
@@ -137,21 +137,21 @@ jaE decl joins outer scope expr
                isNoReuse v = case v of
                                NoReuse _ _ -> True
                                _ -> False
-               inScope (Contents _ v _) = all (`S.member` scope') (foldMap fvV v)
+               described (Contents _ v _) = all (`inScope` scope') (foldMap fvV v)
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
                join = Join j tvs ps' body (substJump j (\ts -> Jump j ts . kept ys) e2')
            in foldr (\(y,p,i) -> Proj (Var p) i y) join hoisted
-      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl M.empty scope (lamScope ps e) e)))
-                                 (\xs e -> Identity (jaE decl joins outer (bindScope xs scope) e)) expr)
+      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl M.empty (scopePaths scope) (lamScope ps e) e)))
+                                 (\xs e -> Identity (jaE decl joins outer (bindAlt expr xs scope) e)) expr)
   where
     -- only the captures are in scope in the body of a lambda (`[lam]`): substitution must not
     -- reuse the outer fields of a captured variable that the body destructures itself
-    lamScope ps e = bindScope [x | (x,_,_) <- ps] (S.intersection scope (fvE e))
+    lamScope ps e = bindScope [x | (x,_,_) <- ps] (restrictScope (fvE e) scope)
     capturable y = not (belowAny (dPersistent decl) y)
     -- the descendants of a path follow it in the order of paths
     fieldsOutside y = maybe False (`within` y) (S.lookupGT y outer)
     -- a descendant of `y` is in scope: the body would bind it again when it reads the parameter
-    readIn sc y = maybe False (`within` y) (S.lookupGT y sc)
+    readIn sc y = maybe False (`within` y) (S.lookupGT y (scopePaths sc))
 
 -- the join body captures the variable `y` instead of each parameter with `Just y`, which
 -- the parameters no longer contain

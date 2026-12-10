@@ -39,7 +39,7 @@ import Data.Maybe( listToMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Syntax
 import Lidar.Traversal( TestSide(..), child, descendE, failingTo, fvE, testSides, within )
-import Lidar.Passes.Common( mapAll, mapLams, defGamma, typedChildren, Scope, bindScope, defScope, knownAlt, nameChildren, perDef, renameE, reuseChildren )
+import Lidar.Passes.Common( mapAll, mapLams, defGamma, typedChildren, Scope, bindAlt, bindScope, defScope, knownAlt, nameChildren, perDef, renameE, restrictScope, reuseChildren )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
 import Lidar.Layout( shapeIsHeap )
@@ -109,9 +109,9 @@ reuseEstablished scope e
   | Just _ <- knownAlt scope e = reuseEstablished scope (reuseChildren scope e)
   | otherwise = runIdentity (descendE Identity (Identity . value) branch e)
   where
-    branch xs b = Identity (reuseEstablished (bindScope xs scope) b)
+    branch xs b = Identity (reuseEstablished (bindAlt e xs scope) b)
     -- only the captures of a closure are in scope in its body
-    value = mapLams (\ps _ b -> reuseEstablished (bindScope [x | (x,_,_) <- ps] (S.intersection scope (fvE b))) b)
+    value = mapLams (\ps _ b -> reuseEstablished (bindScope [x | (x,_,_) <- ps] (restrictScope (fvE b) scope)) b)
 
 -- test levels
 

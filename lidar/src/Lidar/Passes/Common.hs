@@ -173,7 +173,7 @@ dropValue trivial fresh scope x t e
         VPtr _ -> do let y = child x SDeref
                      return (reuseChildren scope (Deref (Var x) y (Drop y e)))
         VProd{} -> do let fields = [f | f@(_,_,s) <- fieldsAt x v, not (trivial (V s))]
-                          inner = S.union (scopeOf [y | (y,_,_) <- fields]) scope
+                          inner = bindScope [y | (y,_,_) <- fields] scope
                       body <- foldM (\rest (y,_,s) -> dropValue trivial fresh inner y (V s) rest) e (reverse fields)
                       return (projectAll scope x fields body)
         VSum ts -> do u <- fresh
@@ -183,7 +183,7 @@ dropValue trivial fresh scope x t e
                       return (Let u VUnit (reuseChildren scope (CaseV (Var x) alts)) e)
           where
             dropAlt (i,(c,s)) = do let y = child x (SInjV i c)
-                                   body <- dropValue trivial fresh (S.insert y scope) y (V s) (Ret UnitV)
+                                   body <- dropValue trivial fresh (bindScope [y] scope) y (V s) (Ret UnitV)
                                    return (i,y,body)
         VExists tvs s
           -> do let y = child x SPack
@@ -193,13 +193,13 @@ dropValue trivial fresh scope x t e
                 let used = S.fromList (tvs ++ allTVars s)
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s' = inst tvs (map AVar bs) s
-                body <- dropValue trivial fresh (S.insert y scope) y (V s') (Ret UnitV)
+                body <- dropValue trivial fresh (bindPack y bs scope) y (V s') (Ret UnitV)
                 return (Let u VUnit (reuseChildren scope (Unpack (Var x) bs y body)) e)
         -- the null is not dropped: it may have a garbage tag
         VOrNull s
           -> do let y = child x SSome
                 u <- fresh
-                body <- dropValue trivial fresh (S.insert y scope) y (V s) (Ret UnitV)
+                body <- dropValue trivial fresh (bindScope [y] scope) y (V s) (Ret UnitV)
                 return (Let u VUnit (reuseChildren scope (IsNull (Var x) (Ret UnitV) (y,body))) e)
         VReuse _ _ _ -> return (Free x e)
         VCtx _ _ _ -> return (Drop x e)
@@ -403,9 +403,9 @@ substAWith renameRoot recur scope sub val
                         ys = map renameRoot xs
                         sub' = bindSub (zip xs ys) sub
                         -- only the captures are in scope in the body (`[lam]`)
-                        captures = S.intersection scope (scopeFor sub' (fvE e))
+                        captures = restrictScope (substFree sub' (fvE e)) scope
                     in Lam [(y,m,substVType sub' t) | (y,(_,m,t)) <- zip ys ps]
-                         (substVType sub' r) (recur (S.union (scopeOf ys) captures) sub' e)
+                         (substVType sub' r) (recur (bindScope ys captures) sub' e)
       InjA i a v -> InjA i (substAType sub a) (goA v)
       Roll a v -> Roll (substAType sub a) (goA v)
       InjLazy d a v -> InjLazy d (substAType sub a) (goA v)
@@ -448,32 +448,61 @@ substAType sub a = case substVType sub (VPtr a) of
 substName :: Subst -> Path -> Path
 substName sub x = maybe x varOf (sub x)
 
--- The variables in scope. A default path includes its excluded tags.
-type Scope = S.Set Path
+-- The variables in scope, and the witnesses that each unpacked payload among them was unpacked
+-- with. A default path includes its excluded tags. A scope built from the variables of a context
+-- (`scopeOf`) records no witnesses.
+data Scope = Scope{ scopePaths :: S.Set Path, scopePacks :: M.Map Path [TVar] }
 
 scopeOf :: [Path] -> Scope
-scopeOf = S.fromList
+scopeOf xs = Scope (S.fromList xs) M.empty
+
+inScope :: Path -> Scope -> Bool
+inScope x scope = S.member x (scopePaths scope)
+
+-- only the given variables of a scope (the captures of a lambda)
+restrictScope :: S.Set Path -> Scope -> Scope
+restrictScope xs (Scope paths packs) = Scope (S.intersection paths xs) (M.restrictKeys packs xs)
 
 defScope :: Def -> Scope
 defScope d = case d of
   DefFun{ defArgs = ps } -> scopeOf [x | (x,_,_) <- ps]
-  DefVal{} -> S.empty
+  DefVal{} -> scopeOf []
 
 bindScope :: [Path] -> Scope -> Scope
-bindScope xs scope = S.union (scopeOf xs) scope
+bindScope xs scope = scope{ scopePaths = S.union (S.fromList xs) (scopePaths scope) }
 
--- Reuse an already established alternative.
-knownAlt :: Scope -> VExpr -> Maybe Int
+-- bind an unpacked payload with its witnesses
+bindPack :: Path -> [TVar] -> Scope -> Scope
+bindPack x tvs scope = (bindScope [x] scope){ scopePacks = M.insert x tvs (scopePacks scope) }
+
+-- the scope of an alternative of a destructuring with the given binders
+bindAlt :: VExpr -> [Path] -> Scope -> Scope
+bindAlt expr xs scope = case (expr,xs) of
+  (Unpack _ tvs _ _, [x]) -> bindPack x tvs scope
+  _ -> bindScope xs scope
+
+-- Reuse an already established alternative. The type variables that an unpack binds are
+-- replaced by the witnesses of the unpack in scope.
+knownAlt :: Scope -> VExpr -> Maybe (Int,Sub)
 knownAlt scope expr = do
   z <- scrutVar expr
   let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
-  listToMaybe [i | (i,(bs@(_:_),_)) <- zip [0..] alts, let ss = map snd bs, all (not . null) ss
-                , all (\s -> S.member (foldl child z s) scope) ss]
+  i <- listToMaybe [i | (i,(bs@(_:_),_)) <- zip [0..] alts, let ss = map snd bs, all (not . null) ss
+                      , all (\s -> inScope (foldl child z s) scope) ss]
+  return (i,witnesses (child z SPack))
+  where
+    witnesses x = case (expr, M.lookup x (scopePacks scope)) of
+      (Unpack _ tvs _ _, Just ws) -> M.fromList [(v,AVar w) | (v,w) <- zip tvs ws, v /= w]
+      _ -> M.empty
+
+-- the body of an alternative with the witnesses of `knownAlt`
+withWitnesses :: Sub -> VExpr -> VExpr
+withWitnesses tys e = if M.null tys then e else substTypesE tys e
 
 -- Reuse children already in scope while constructing a destructuring form.
 reuseChildren :: Scope -> VExpr -> VExpr
 reuseChildren scope expr = case knownAlt scope expr of
-  Just i -> snd (getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr) !! i)
+  Just (i,tys) -> withWitnesses tys (snd (getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr) !! i))
   Nothing -> expr
 
 -- Retarget a newly constructed destructuring and its continuation. Existing root
@@ -489,7 +518,11 @@ substE :: Subst -> VExpr -> VExpr
 substE sub expr = substEIn (scopeFor sub (fvE expr)) sub expr
 
 scopeFor :: Subst -> S.Set Path -> Scope
-scopeFor sub = S.unions . map (\x -> maybe (S.singleton x) fvV (sub x)) . S.toList
+scopeFor sub xs = Scope (substFree sub xs) M.empty
+
+-- the free variables after substitution, of an expression with the given ones
+substFree :: Subst -> S.Set Path -> S.Set Path
+substFree sub = S.unions . map (\x -> maybe (S.singleton x) fvV (sub x)) . S.toList
 
 -- Substitution rebuilds destructuring binders along with their scrutinee. This
 -- preserves path names while doing the substitution's existing traversal; it is
@@ -527,13 +560,13 @@ substStepWith renameRoot recur scope sub expr
     under bs = bindSub bs sub
     alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) operands)
     namedOperands = runIdentity (descendB Identity Identity (\bs e -> Identity (map snd (named bs),e)) operands)
-    chosen = do i <- knownAlt scope namedOperands
+    chosen = do (i,tys) <- knownAlt scope namedOperands
                 let (bs,e) = alts !! i
-                return (named bs,e)
+                return (named bs,withWitnesses tys e)
     branch bs e =
       let pairs = named bs
           xs = map snd pairs
-      in Identity (xs,recur (bindScope xs scope) (under pairs) e)
+      in Identity (xs,recur (bindAlt operands xs scope) (under pairs) e)
 
 -- Extend a substitution with the (possibly renamed) binders of a scope.
 bindSub :: [(Path,Path)] -> Subst -> Subst

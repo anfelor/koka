@@ -22,6 +22,11 @@
   excluded tags, which determine the type of its binder. Likewise, the paths of
   a `[split-a]` include its threshold.
 
+  Each type variable is bound only once in a definition, also by binders in separate scopes:
+  a binder of a type variable that is already bound gets a fresh one. Moving or copying the
+  body of a join point to its jumps (`Simplify`) then binds no type variable that is in scope,
+  and substituting the witnesses of an unpack in scope (`knownAlt`) captures none.
+
   The names in a description need not be in scope (see `Contents`). A name out of scope is
   renamed like its first binder in the definition, so the pass runs twice: once to find the
   new names of the binders and once to rename. All binders of a name in a description are
@@ -44,25 +49,27 @@ import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTy
 -- name an inner binder shadows)
 data Ren = Ren{ renNames :: M.Map Path Path, renScope :: S.Set Path
               , renPacks :: M.Map Path [TVar]  -- witnesses of each unpack in scope
-              , renTypes :: Sub, renTypeScope :: S.Set TVar }
+              , renTypes :: Sub }
 
 -- bind variables to new names
 bindRen :: [(Path,Path)] -> Ren -> Ren
 bindRen bs ren = ren{ renNames = M.union (M.fromList bs) (renNames ren)
                     , renScope = S.union (S.fromList (map snd bs)) (renScope ren) }
 
-noRen :: [TVar] -> Ren
-noRen tvs = Ren M.empty S.empty M.empty M.empty (S.fromList tvs)
+noRen :: Ren
+noRen = Ren M.empty S.empty M.empty M.empty
 
--- Keep enclosing witnesses available under shadowing binders. Types in annotations
--- have their own binders, which `subst` already handles capture-avoidantly.
-bindTypes :: Ren -> [TVar] -> ([TVar],Ren)
-bindTypes ren tvs = (xs, (aliasTypes ren tvs xs){ renTypeScope = S.union scope (S.fromList xs) })
-  where
-    scope = renTypeScope ren
-    fresh = filter (`S.notMember` S.union scope (S.fromList tvs)) [0..]
-    clashes = M.fromList (zip (filter (`S.member` scope) tvs) fresh)
-    xs = [M.findWithDefault v v clashes | v <- tvs]
+-- Rename type variables that are already bound in the definition, which also keeps enclosing
+-- witnesses available under shadowing binders. Types in annotations have their own binders,
+-- which `subst` already handles capture-avoidantly.
+bindTypes :: Ren -> [TVar] -> R ([TVar],Ren)
+bindTypes ren tvs
+  = do bound <- gets rsTypes
+       let fresh = filter (`S.notMember` S.union bound (S.fromList tvs)) [0..]
+           clashes = M.fromList (zip (filter (`S.member` bound) tvs) fresh)
+           xs = [M.findWithDefault v v clashes | v <- tvs]
+       modify (\st -> st{ rsTypes = S.union (S.fromList xs) bound })
+       return (xs,aliasTypes ren tvs xs)
 
 aliasTypes :: Ren -> [TVar] -> [TVar] -> Ren
 aliasTypes ren tvs xs = ren{ renTypes = M.union aliases (foldr M.delete (renTypes ren) tvs) }
@@ -72,8 +79,9 @@ renameType :: Types t => Ren -> t -> t
 renameType ren t | M.null (renTypes ren) = t
                  | otherwise = subst (renTypes ren) t
 
--- `rsUsed`: the root names bound so far; `rsBound`: each binder with its new name, newest first
-data RS = RS{ rsUniq :: Int, rsUsed :: S.Set Name, rsBound :: [(Path,Path)] }
+-- `rsUsed`: the root names bound so far; `rsBound`: each binder with its new name, newest first;
+-- `rsTypes`: the type variables bound so far
+data RS = RS{ rsUniq :: Int, rsUsed :: S.Set Name, rsBound :: [(Path,Path)], rsTypes :: S.Set TVar }
 
 -- the new names of the first binders of the variables of the definition (for descriptions)
 type Global = M.Map Path Path
@@ -88,20 +96,19 @@ pathsDef def
   = let (_,st) = run M.empty
     in fst (run (M.fromList (rsBound st)))   -- the oldest binder wins
   where
-    run global = runState (renDef global def) (RS 0 S.empty [])
+    run global = runState (renDef global def) (RS 0 S.empty [] (S.fromList (defParams def)))
 
 renDef :: Global -> Def -> R Def
 renDef global def
   = case def of
       DefFun{ defArgs = args, defRes = res, defBody = body }
         -> do xs <- mapM (\(x,_,_) -> bindRoot x) args
-              let ren = bindRen (zip [x | (x,_,_) <- args] xs) initial
+              let ren = bindRen (zip [x | (x,_,_) <- args] xs) noRen
                   sub = described global ren
               body' <- renE global ren body
               return def{ defArgs = [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip xs args], defRes = replaceVType sub res, defBody = body' }
       DefVal x tvs ini t body
-        -> DefVal x tvs ini (replaceVType (described global initial) t) <$> renE global initial body
-  where initial = noRen (defParams def)
+        -> DefVal x tvs ini (replaceVType (described global noRen) t) <$> renE global noRen body
 
 -- the substitution for descriptions: the variables in scope, and the others by their binders
 described :: Global -> Ren -> M.Map Path VVal
@@ -138,10 +145,10 @@ renE global ren expr
            let inner = bindRen [(x,x')] ren
            case M.lookup x' (renPacks ren) of
              Just ws -> renE global (aliasTypes inner tvs ws) e
-             Nothing -> do let (ws,inner') = bindTypes inner tvs
+             Nothing -> do (ws,inner') <- bindTypes inner tvs
                            Unpack v' ws x' <$> renE global (inner'{ renPacks = M.insert x' ws (renPacks ren) }) e
-      (Gen tvs e, _) -> let (ws,inner) = bindTypes ren tvs
-                        in Gen ws <$> renE global inner e
+      (Gen tvs e, _) -> do (ws,inner) <- bindTypes ren tvs
+                           Gen ws <$> renE global inner e
       (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
                                    Join j ws qs b' <$> renE global ren e
       (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
@@ -153,7 +160,7 @@ renE global ren expr
       _ -> descendB (pure . look ren) (renV global ren) alt annotated
   where
     renJoin (JoinDef j tvs ps b) = do
-      let (ws,inner) = bindTypes ren tvs
+      (ws,inner) <- bindTypes ren tvs
       xs <- mapM (\(x,_,_) -> bindRoot x) ps
       let inner' = bindRen (zip [x | (x,_,_) <- ps] xs) inner
           qs = [(y,m,replaceVType sub (renameType inner t)) | (y,(_,m,t)) <- zip xs ps]

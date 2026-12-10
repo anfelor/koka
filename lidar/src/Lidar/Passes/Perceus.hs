@@ -308,7 +308,7 @@ settle pe live z body
          V v@VProd{} -> do
            let fields = [f | f@(_,_,s) <- fieldsAt z v, not (trivialTy (peEnv pe) (V s))]
                missing = [f | f@(y,_,_) <- fields, M.notMember y (peGamma pe)]
-           projectAll S.empty z missing <$> enter (bind pe [(y,V s) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
+           projectAll (scopeOf []) z missing <$> enter (bind pe [(y,V s) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
          _ -> do let xs = topBelow z live
                  ys <- dupsOf pe xs
