@@ -222,6 +222,7 @@ nullParams n = M.findWithDefault [] n (M.fromList [ (hndName "prompt", [5])     
                                                   , (hndName "finally-prompt", [1])        -- res
                                                   , (hndName "initially-prompt", [1])      -- res
                                                   , (hndName "protect-prompt", [1])        -- res
+                                                  , (hndName "unfinalize-prompt", [0])     -- res
                                                   , (hndName "yield-bind", [0])            -- x
                                                   , (hndName "yield-bind2", [0]) ])        -- x
 
