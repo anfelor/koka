@@ -105,6 +105,7 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
              LetCast (Var x) _ _ _ -> (M.empty,S.singleton x,S.empty)
              Dup _ x _ -> (M.empty,S.singleton x,S.empty)
              UnboxRu x _ -> (M.empty,S.empty,S.singleton x)
+             ReuseBox x _ _ -> (M.empty,S.empty,S.singleton x)
              Lock x _ -> (M.empty,S.empty,S.singleton x)
              _ -> mempty
 

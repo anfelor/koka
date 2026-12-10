@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
 import Lidar.Types( inst, isToken, unToken )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
-import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
 import Lidar.Ground( Ground(..), GroundBind(..), groundValues, groundOrder )
 import Backend.Typed.CGen.Layout hiding( dupExpr, dropStmt )
@@ -919,7 +919,7 @@ genE cx dest expr
       UnboxRu v e -> genUnboxRu cx dest v e
       CopyRu z r e -> genCopyRu True cx dest z r e
       AllocRu z r e -> genCopyRu False cx dest z r e
-      ReuseBox{} -> failG ("reuse after DropSpec: " ++ show expr)
+      ReuseBox t r e -> liftC (reuseDef (cxGamma cx) t r e) >>= genE cx dest
       Lock z e -> genLock cx dest z e
       Gen _ e -> genE cx dest e
       -- a no-op, as `?` and tokens have no representation of their own

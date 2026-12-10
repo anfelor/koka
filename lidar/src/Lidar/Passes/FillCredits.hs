@@ -45,6 +45,8 @@
 
     join j(ȳ,r : ◆n[k; _ : V]) = e
     if-unique z then (..; jump j(v̄,r')) else (let @alloc c = z in ..; jump j(w̄,c))
+
+  A `reuse` form itself has no shared branch to fill, so its credit is left as it is.
 -}
 module Lidar.Passes.FillCredits( fillCreditsProgram ) where
 

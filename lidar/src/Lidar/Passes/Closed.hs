@@ -27,9 +27,11 @@
   would have reused it. An extracted `let` becomes a `let glob` of its global, and an extracted
   operand is read by a `let glob` before the node that uses it. Their variables are persistent,
   so their owned uses need no `dup`: the pass removes the dups and drops that Perceus gave an
-  extracted `let`, and the uniqueness tests of it and of the variables below it (`persist`). The values that an extracted value
-  consumed lose a consumption: a closed `let` whose occurrences were all in replaced values is
-  removed, any other that is not persistent gets a `drop` in place of the consumption.
+  extracted `let`, and the uniqueness tests of it and of the variables below it (`persist`),
+  after expanding each `reuse` of a box below a closed `let` by its definition (`unfoldReuses`).
+  The values that an extracted value consumed lose a consumption: a closed `let` whose
+  occurrences were all in replaced values is removed, any other that is not persistent gets a
+  `drop` in place of the consumption.
 
   Closed values cannot have effects or diverge. The pass also extracts closed calls: calls with
   closed arguments of functions that the client declares extractable (pure; an action takes
@@ -59,8 +61,8 @@ import Lidar.Syntax
 import Lidar.Types( Types(ftv), inst, isPtr )
 import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within )
 import Lidar.Ground( GroundBind(..), bindVals )
-import Lidar.Env( Env(..), envOf, M, ask, evalM )
-import Lidar.Query( Gamma )
+import Lidar.Env( Env(..), envOf, M, ask, evalM, liftE )
+import Lidar.Query( Gamma, reuseDef )
 import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf, tvarsV )
 
 -- | Extract the closed ground values and calls of the functions of a program that do not opt
@@ -78,7 +80,9 @@ closedProgram foldable extractable prog
     closedDef def = case def of
                       DefFun{} | passExtract (defPasses def)
                         -> do let group = M.findWithDefault S.empty (defName def) groups
-                              r <- closedBody (envOf prog) foldable extractable group def
+                                  lets = fst (closedLets (envSigs (envOf prog)) foldable extractable group (defBody def))
+                              r <- either (return . Left) (closedBody (envOf prog) foldable extractable group)
+                                          (unfoldReuses (envOf prog) (M.keysSet lets) def)
                               return (either (\err -> (def,[show (defName def) ++ ": " ++ err]))
                                              (\body -> (def{ defBody = body },[])) r)
                       _ -> return (def,[])
@@ -376,6 +380,20 @@ persist x = go
              Drop p e' | mine p -> go e'
              IsUnique p _ e2 | p `within` x -> go e2
              _ -> mapAll (const go) e
+
+-- A definition with each `reuse` of a box below one of the variables `xs` replaced by its
+-- definition (`reuseDef`): the closed lets among them may be extracted, which makes the box
+-- borrowed, and `persist` then leaves the shared branch of the definition.
+unfoldReuses :: Env -> S.Set Path -> Def -> Either String Def
+unfoldReuses env xs def
+  | S.null xs = Right def
+  | otherwise = (\b -> def{ defBody = b }) <$> evalM (go (defBody def)) (env,defGamma def) ()
+  where
+    go e = case e of
+             ReuseBox t r e' | any (t `within`) xs
+               -> do (_,g) <- ask
+                     liftE (reuseDef g t r e') >>= go
+             _ -> typedChildren go e
 
 -- the variables that a value consumes, with the captures of its closures
 consumed :: VVal -> [Path]

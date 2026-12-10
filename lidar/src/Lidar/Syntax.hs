@@ -931,7 +931,8 @@ data VExpr
   --   let r = reuse t in e  ≜  let r = if-unique t then (let @ t.credit = t in ret t.credit)
   --                                    else (dup t.contents; drop t; ret no-reuse) in e
   --
-  -- `DropSpec` expands it (see its header), so code generation never sees it.
+  -- `DropSpec` expands it (see its header); the passes after it and code generation accept it
+  -- too, and code generation expands it by its definition.
   | ReuseBox Path Path VExpr
 
   --       Γ ⊢ e : W
