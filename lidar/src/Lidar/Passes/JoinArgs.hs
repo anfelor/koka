@@ -16,7 +16,8 @@
 
   The variable must be in scope at the join point and not be bound in its body or scope:
   every jump then passes the same one. If the body already uses that variable or an
-  ancestor, keep the parameter: consuming the parameter must leave that use live.
+  ancestor, including through a jump to another join, keep the parameter:
+  consuming the parameter must leave that use live.
   No path below it may be in scope at the join point,
   as the body would bind that path again when it reads the parameter. It is captured for
   one parameter only: two parameters that receive it hold two references (the jumps
@@ -54,13 +55,14 @@ import qualified Data.Set as S
 import Data.List( transpose )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
+import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, jumpArgs, lamsV, within )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, jumpArgs, jumpTargets, lamsV, within )
 import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope, bindScope, defScope, scopeOf, substEIn, substJump, valueAt )
 
 joinArgsProgram :: Program -> Program
-joinArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) S.empty (defScope d) (defBody d) } | d <- progDefs prog] }
+joinArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) M.empty S.empty (defScope d) (defBody d) } | d <- progDefs prog] }
 
 
 -- the declared descriptions of the credits that join parameters and `let`s bind in a
@@ -80,15 +82,20 @@ credited expr = M.union here (getConst (descendAll (\_ e -> Const (credited e)) 
              _ -> M.empty
     credits ps = M.fromList [(x,p) | (x,_,VReuse _ _ p) <- ps]
 
+-- Variables used implicitly by jumps to each join in scope.
+type Captures = M.Map Name (S.Set Path)
+
 -- `outer` are the paths bound outside the innermost lambda
-jaE :: Declared -> S.Set Path -> Scope -> VExpr -> VExpr
-jaE decl outer scope expr
+jaE :: Declared -> Captures -> S.Set Path -> Scope -> VExpr -> VExpr
+jaE decl joins outer scope expr
   = case expr of
       -- a borrowed parameter that the entry jumps (from the scope and the other bodies of the
       -- group) pass the same variable to, and the jumps in its body the parameter itself
       JoinRec t ds e0
-        -> let ds1 = [d{ joinBody = jaE decl outer (scopeOf [x | (x,_,_) <- joinParams d]) (joinBody d) } | d <- ds]
-               e0' = jaE decl outer scope e0
+        -> let caps = S.unions [fvE b `S.difference` S.fromList [x | (x,_,_) <- ps] | JoinDef _ _ ps b <- ds]
+               group = M.fromList [(joinName d,caps) | d <- ds]
+               ds1 = [d{ joinBody = jaE decl group outer (scopeOf [x | (x,_,_) <- joinParams d]) (joinBody d) } | d <- ds]
+               e0' = jaE decl (M.union group joins) outer scope e0
                bound = S.fromList (concatMap bindersE (e0' : map joinBody ds1))
                args j es = transpose (concatMap (jumpArgs j) es) ++ repeat []
                invariant tvs (x,Borrowed,t1) vs@(Var y : _) ws
@@ -101,8 +108,10 @@ jaE decl outer scope expr
                ds2 = [JoinDef j tvs ps' (uncaptured body) | (JoinDef j tvs ps e1,ys) <- zip ds1 yss, let (ps',body) = capture scope ps ys e1]
            in JoinRec t ds2 (uncaptured e0')
       Join j tvs ps e1 e0
-        -> let e1' = jaE decl outer (M.union (scopeOf [x | (x,_,_) <- ps]) scope) e1
-               e0' = jaE decl outer scope e0
+        -> let e1' = jaE decl joins outer (M.union (scopeOf [x | (x,_,_) <- ps]) scope) e1
+               bodyVars = S.unions (fvE e1' : M.elems (M.restrictKeys joins (jumpTargets e1')))
+               caps = bodyVars `S.difference` S.fromList [x | (x,_,_) <- ps]
+               e0' = jaE decl (M.insert j caps joins) outer scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
                hoisted = [(y,p,i) | ((_,Owned,_),Var y : vs) <- zip ps args0, all (== Var y) vs, M.notMember y scope
@@ -112,7 +121,6 @@ jaE decl outer scope expr
                scope' = M.union (scopeOf [y | (y,_,_) <- hoisted]) scope
                bound = S.fromList (bindersE e1' ++ bindersE e2')
                args = transpose (jumpArgs j e2') ++ repeat []
-               bodyVars = fvE e1'
                -- for each parameter, the variable that every jump passes to it
                invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, M.member y scope', not (readIn scope' y), S.notMember y bound
                                                      , not (belowAny bodyVars y), not (fieldsOutside y), capturable y = Just y
@@ -133,8 +141,8 @@ jaE decl outer scope expr
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
                join = Join j tvs ps' body (substJump j (\ts -> Jump j ts . kept ys) e2')
            in foldr (\(y,p,i) -> Proj (Var p) i y) join hoisted
-      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl (M.keysSet scope) (lamScope ps e) e)))
-                                 (\xs e -> Identity (jaE decl outer (bindScope expr xs scope) e)) expr)
+      _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl M.empty (M.keysSet scope) (lamScope ps e) e)))
+                                 (\xs e -> Identity (jaE decl joins outer (bindScope expr xs scope) e)) expr)
   where
     -- only the captures are in scope in the body of a lambda (`[lam]`): substitution must not
     -- reuse the outer fields of a captured variable that the body destructures itself
