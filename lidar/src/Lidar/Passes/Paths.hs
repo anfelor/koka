@@ -18,8 +18,8 @@
   A path denotes one value, so it is bound at most once in a scope (`Check`): a destructuring
   of a variable whose binders in one of its alternatives are already in scope is that
   alternative. A cast of a variable `z` while `z.cast` is in scope casts `z.cast` instead,
-  since that binder may have another type. The default alternative of `[case-a]` is only that if the default binder in
-  scope comes from a `[case-a]` with the same alternatives, since its type depends on them.
+  since that binder may have another type. The default path of a `[case-a]` includes the
+  excluded tags, which determine the type of its binder.
 
   The names in a description need not be in scope (see `Contents`). A name out of scope is
   renamed like its first binder in the definition, so the pass runs twice: once to find the
@@ -31,7 +31,6 @@ module Lidar.Passes.Paths( pathsProgram ) where
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad.State
-import Control.Monad( when )
 import Data.Maybe( listToMaybe )
 import Data.Functor.Const( Const(..) )
 import Lidar.Types( Sub, Types(subst) )
@@ -72,9 +71,8 @@ renameType :: Types t => Ren -> t -> t
 renameType ren t | M.null (renTypes ren) = t
                  | otherwise = subst (renTypes ren) t
 
--- `rsUsed`: the root names bound so far; `rsBound`: each binder with its new name, newest first;
--- `rsRests`: the alternatives of the `[case-a]` that last bound each default binder
-data RS = RS{ rsUniq :: Int, rsUsed :: S.Set Name, rsBound :: [(Path,Path)], rsRests :: M.Map Path [Int] }
+-- `rsUsed`: the root names bound so far; `rsBound`: each binder with its new name, newest first
+data RS = RS{ rsUniq :: Int, rsUsed :: S.Set Name, rsBound :: [(Path,Path)] }
 
 -- the new names of the first binders of the variables of the definition (for descriptions)
 type Global = M.Map Path Path
@@ -89,7 +87,7 @@ pathsDef def
   = let (_,st) = run M.empty
     in fst (run (M.fromList (rsBound st)))   -- the oldest binder wins
   where
-    run global = runState (renDef global def) (RS 0 S.empty [] M.empty)
+    run global = runState (renDef global def) (RS 0 S.empty [])
 
 renDef :: Global -> Def -> R Def
 renDef global def
@@ -132,27 +130,26 @@ bindRoot x
 
 renE :: Global -> Ren -> VExpr -> R VExpr
 renE global ren expr
-  = do rests <- gets rsRests
-       case (expr, known rests) of
-         (Unpack v tvs x e, _) ->
-           do v' <- renV global ren v
-              x' <- bind (x,[SPack])
-              let inner = bindRen [(x,x')] ren
-              case M.lookup x' (renPacks ren) of
-                Just ws -> renE global (aliasTypes inner tvs ws) e
-                Nothing -> do let (ws,inner') = bindTypes inner tvs
-                              Unpack v' ws x' <$> renE global (inner'{ renPacks = M.insert x' ws (renPacks ren) }) e
-         (Gen tvs e, _) -> let (ws,inner) = bindTypes ren tvs
-                           in Gen ws <$> renE global inner e
-         (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
-                                      Join j ws qs b' <$> renE global ren e
-         (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
-         (LetCast (Var z) b x e, _) -> do x' <- record x (child (lastCast (look ren z)) SCast)
-                                          LetCast (Var (lastCast (look ren z))) (tyA b) x'
-                                            <$> renE global (bindRen [(x,x')] ren) e
-         (_, Just (bs,e)) -> do mapM_ (uncurry record) bs
-                                renE global (bindRen bs ren) e
-         _ -> descendB (pure . look ren) (renV global ren) alt annotated
+  = case (expr, known) of
+      (Unpack v tvs x e, _) ->
+        do v' <- renV global ren v
+           x' <- bind (x,[SPack])
+           let inner = bindRen [(x,x')] ren
+           case M.lookup x' (renPacks ren) of
+             Just ws -> renE global (aliasTypes inner tvs ws) e
+             Nothing -> do let (ws,inner') = bindTypes inner tvs
+                           Unpack v' ws x' <$> renE global (inner'{ renPacks = M.insert x' ws (renPacks ren) }) e
+      (Gen tvs e, _) -> let (ws,inner) = bindTypes ren tvs
+                        in Gen ws <$> renE global inner e
+      (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
+                                   Join j ws qs b' <$> renE global ren e
+      (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
+      (LetCast (Var z) b x e, _) -> do x' <- record x (child (lastCast (look ren z)) SCast)
+                                       LetCast (Var (lastCast (look ren z))) (tyA b) x'
+                                         <$> renE global (bindRen [(x,x')] ren) e
+      (_, Just (bs,e)) -> do mapM_ (uncurry record) bs
+                             renE global (bindRen bs ren) e
+      _ -> descendB (pure . look ren) (renV global ren) alt annotated
   where
     renJoin (JoinDef j tvs ps b) = do
       let (ws,inner) = bindTypes ren tvs
@@ -166,24 +163,19 @@ renE global ren expr
     -- a cast of `z` while `z.cast` is in scope (at another type, perhaps) casts that cast
     lastCast z = if child z SCast `S.member` inScope then lastCast (child z SCast) else z
     -- an alternative whose binders are in scope
-    known rests
+    known
           = do z <- scrut
                let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
                listToMaybe [(zip (map fst bs) ps, e) | (bs@(_:_),e) <- alts
                            , let ss = map snd bs, all (not . null) ss
-                           , [SRest] `notElem` ss || M.lookup (child z SRest) rests == Just indices
                            , let ps = map (foldl child z) ss, all (`S.member` inScope) ps]
-    indices = case expr of
-                CaseA _ as _ -> [i | (i,_,_) <- as]
-                _ -> []
     sub = described global ren
     scrut = look ren <$> scrutVar expr
     alt bs e = do xs <- mapM bind bs
                   e' <- renE global (bindRen (zip (map fst bs) xs) ren) e
                   return (xs,e')
     bind (x,s) = case pathOf scrut s of
-                   Just x' -> do when (s == [SRest]) (modify (\st -> st{ rsRests = M.insert x' indices (rsRests st) }))
-                                 record x x'
+                   Just x' -> record x x'
                    Nothing -> bindRoot x
     annotated = case expr of
       Let x t e1 e2 -> Let x (tyV t) e1 e2

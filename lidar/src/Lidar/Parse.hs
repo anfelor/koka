@@ -35,7 +35,7 @@ import Text.Parsec.Pos( newPos )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Pretty( ppr, reserved )
-import Lidar.Traversal( child )
+import Lidar.Traversal( child, restStep )
 import Lidar.Types( orNull )
 
 -- the annotations that the printer omits, until `Annotate` fills them in
@@ -250,15 +250,6 @@ litValP = try (Lit <$> litP) <|> (constVal <$> constantP)
 
 modeP :: P Mode
 modeP = option Owned ((Unique <$ sym "!") <|> (Borrowed <$ sym "^"))
-
--- the alternatives of a case-like form, which start lines at the same column
-alternatives :: P a -> P [a]
-alternatives p
-  = do t <- lookAhead (satisfyTok Just)
-       let col = sourceColumn (tokPos t)
-           atColumn = do t' <- lookAhead (satisfyTok Just)
-                         if tokFirst t' && sourceColumn (tokPos t') == col then return () else parserZero
-       many1 (atColumn >> p)
 
 --------------------------------------------------------------------------
 -- Names and paths
@@ -605,11 +596,17 @@ caseP :: P VExpr
 caseP = do v <- valP
            kw "of"
            cons <- psCons <$> getState
-           as <- alternatives (altP cons v)
-           caseOf v as
+           t <- lookAhead (satisfyTok Just)
+           let col = sourceColumn (tokPos t)
+               atColumn = lookAhead (satisfyTok (\t' -> if tokFirst t' && sourceColumn (tokPos t') == col then Just () else Nothing))
+               alts tags = do atColumn
+                              a <- altP cons v tags
+                              let tags' = case a of AltA i _ _ -> i : tags; _ -> tags
+                              (a :) <$> option [] (alts tags')
+           alts [] >>= caseOf v
 
-altP :: M.Map String [Cons] -> VVal -> P Alt
-altP cons v
+altP :: M.Map String [Cons] -> VVal -> [Int] -> P Alt
+altP cons v tags
   = choice
       [ do i <- numbered "inj-a"; raw <- pathP; sym "->"
            x <- childBinder v (\c -> SInjA i (Con (conName cons c))) raw
@@ -619,7 +616,7 @@ altP cons v
            AltV i x <$> exprP
       , do kw "_"
            (sym "->" >> (AltRest Nothing <$> exprP))
-             <|> (do raw <- pathP; sym "->"; x <- childBinder v (const SRest) raw; AltRest (Just x) <$> exprP)
+             <|> (do raw <- pathP; sym "->"; x <- childBinder v (const (restStep tags)) raw; AltRest (Just x) <$> exprP)
       , do l <- litP; sym "->"; AltLit l <$> exprP
       , do c <- globalName <$> nameP
            raws <- parensP (commaSep pathP)

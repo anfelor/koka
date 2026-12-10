@@ -72,8 +72,8 @@ import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
-import Lidar.Env( Env, M, envOf, evalM, liftE )
-import Lidar.Query( Gamma, inferVar )
+import Lidar.Env( Env, M, envOf, evalM )
+import Lidar.Query( Gamma )
 
 simplifyProgram :: Program -> (Program,[String])
 simplifyProgram prog = perBody (simplifyDef (envOf prog)) prog
@@ -195,25 +195,24 @@ restsE :: Env -> Gamma -> VExpr -> M () () VExpr
 restsE env g expr
   = case expr of
       CaseA z alts def
-        | let r = child z SRest, M.member r g
-        -> restsE env g =<< inRest r z alts def
+        | Just (r, A (ASum ts)) <- M.lookupGE (child z (SRest [])) g
+        , r `within` z, [SRest excluded] <- stepsFrom z r
+        , Just e <- inRest r (map fst ts) excluded alts def
+        -> restsE env g e
       _ -> descendTyped env g (lamsTyped g (restsE env)) (restsE env) expr
   where
-    -- the case on `z` as a case on its default binder `r` in scope
-    inRest r z alts def
-      = do t <- liftE (inferVar g r)
-           tags <- case t of
-                     A (ASum ts) -> return (map fst ts)
-                     _ -> fail ("the default of a case is not a boxed sum: " ++ show r)
-           let alts' = [alt | alt@(i,_,_) <- alts, i `elem` tags]
-               left = [i | i <- tags, i `notElem` [j | (j,_,_) <- alts']]
-               -- Retarget the binders in the enclosing scope: children of r may
-               -- already be bound. The type of r supplies its remaining tags above.
-               retarget = substEIn (M.map (const Nothing) g)
-           case (alts',def) of
-             ([], Just (d,e)) -> return (retarget (valueAt (M.singleton d (Var r))) e)
-             ([], Nothing) -> fail ("a case without alternatives in the default of a case: " ++ show z)
-             _ -> return (retarget (const Nothing) (CaseA r alts' (if null left then Nothing else def)))
+    -- Retest the remaining tags when a surviving default can keep its type.
+    inRest r tags excluded alts def
+      | Just{} <- def', any (`notElem` selected) excluded = Nothing
+      | otherwise = case (alts', def') of
+          ([], Just (d,e)) -> Just (retarget (valueAt (M.singleton d (Var r))) e)
+          ([], Nothing)   -> Nothing
+          _               -> Just (retarget (const Nothing) (CaseA r alts' def'))
+      where
+        alts' = [alt | alt@(i,_,_) <- alts, i `elem` tags]
+        selected = [i | (i,_,_) <- alts]
+        def' = if all (`elem` selected) tags then Nothing else def
+        retarget = substEIn (M.keysSet g)
 
 shadow :: [Path] -> M.Map Path a -> M.Map Path a
 shadow xs sub = foldr M.delete sub xs
@@ -335,7 +334,8 @@ knownAt known (Path x ss)
           (_,[]) -> Just a
           (Roll _ b, SRoll:as) -> insideA b as
           (InjA i _ _, SInjA j _:as) | i == j -> insideA a as
-          (InjA _ _ _, s:as) | s `elem` [SRest,SLo,SHi] -> insideA a as
+          (InjA i _ _, SRest excluded:as) | i `notElem` excluded -> insideA a as
+          (InjA _ _ _, s:as) | s `elem` [SLo,SHi] -> insideA a as
           (InjLazy Whnf _ b, SWhnf:as) -> insideA b as
           (InjLazy Delay _ b, SDelay:as) -> insideA b as
           _ -> Nothing

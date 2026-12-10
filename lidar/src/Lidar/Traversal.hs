@@ -13,7 +13,7 @@ module Lidar.Traversal where
 import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
-import Data.List( isPrefixOf )
+import Data.List( isPrefixOf, sort )
 import Data.Maybe( isJust )
 import Data.Monoid( Sum(..) )
 import Lidar.Name( Name )
@@ -115,7 +115,7 @@ descendB fn fv fb expr
       Proj v i x e          -> (\v' (x',e') -> Proj v' i x' e') <$> fv v <*> one x [projStep i x] e
       CaseV v alts          -> CaseV <$> fv v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injVStep i x] e) alts
       CaseA v alts def      -> CaseA <$> fn v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injAStep i x] e) alts
-                                       <*> traverse (\(x,e) -> one x [SRest] e) def
+                                       <*> traverse (\(x,e) -> one x [restStep [i | (i,_,_) <- alts]] e) def
       SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo] e1 <*> one y [SHi] e2
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
       Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> fv v <*> one x [SDeref] e
@@ -159,6 +159,9 @@ descendB fn fv fb expr
 -- the binder at a step from a variable
 child :: Path -> Step -> Path
 child (Path x ss) s = Path x (ss ++ [s])
+
+restStep :: [Int] -> Step
+restStep = SRest . sort
 
 -- tag(z): the tag of the block of a box `z`, the alternative of a sum that it was reached
 -- through (`[case-a]`), or 0 if it is the only one

@@ -105,7 +105,8 @@ shortSteps fields = go []
             | (_:_, rest@(SContents : SField _ _ : _)) <- span toBox ss -> go [] rest
           SInjA _ c@(Con n) : rest -> show c : go (M.findWithDefault [] n fields) rest
           s : rest -> show s : go [] rest
-    toAlt s = s `elem` [SDeref, SRoll, SWhnf, SDelay, SLo, SHi, SRest]
+    toAlt SRest{} = True
+    toAlt s = s `elem` [SDeref, SRoll, SWhnf, SDelay, SLo, SHi]
     toBox s = s `elem` [SDeref, SRoll]
 
 -- The paths of a definition: shortened, unless another binder of the definition would print the

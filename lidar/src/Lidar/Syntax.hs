@@ -401,7 +401,8 @@ data Step = SField Int Field       -- [proj]
           | SDeref                 -- [deref]
           | SCast                  -- [let-cast]
           | SRoll                  -- [unroll]
-          | SInjA Int Con | SRest  -- [case-a]: an alternative or the default
+          | SInjA Int Con         -- [case-a]: an explicit alternative
+          | SRest [Int]           -- [case-a]: the default, with its excluded tags in order
           | SLo | SHi              -- [split-a]
           | SWhnf | SDelay         -- [if-whnf]
           | SContents | SCredit    -- [bunbox]: the contents; [unbox-ru], [lock]: the rest of the block
@@ -421,7 +422,7 @@ instance Show Step where
              SCast     -> "cast"
              SRoll     -> "roll"
              SInjA _ c -> show c
-             SRest     -> "rest"
+             SRest is  -> "rest" ++ concatMap (('-':) . show) is
              SLo       -> "lo"
              SHi       -> "hi"
              SWhnf     -> "whnf"

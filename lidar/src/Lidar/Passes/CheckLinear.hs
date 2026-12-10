@@ -298,7 +298,7 @@ alternative s
   = case s of
       SInjV{} -> True
       SInjA{} -> True
-      SRest -> True
+      SRest{} -> True
       SLo -> True
       SHi -> True
       SWhnf -> True
