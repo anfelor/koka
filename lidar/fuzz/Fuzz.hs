@@ -20,15 +20,20 @@
     passes produce;
   - `lower`: a program that `checkTypes` accepts lowers without errors.
 
-  `--sample` prints N generated programs instead, and `--check FILE` checks and lowers a
-  printed program (a counterexample, say).
+  QuickCheck shrinks a counterexample with `Shrink`, possibly to one that fails differently.
+  `--sample` prints N generated programs instead, `--check FILE` checks and lowers a
+  printed program (a counterexample, say), and `--shrink FILE` shrinks a printed program
+  while its lowering fails in the same pass with the same error.
 -}
 module Main( main ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.List( isPrefixOf )
-import Control.Monad( unless )
+import Control.Monad( unless, join )
+import Control.DeepSeq( force )
+import Control.Exception( evaluate )
+import System.Timeout( timeout )
 import System.Environment( getArgs )
 import System.Exit( exitFailure )
 import Test.QuickCheck
@@ -43,23 +48,25 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Functor.Const( Const(..) )
 import Erase( eraseProgram )
 import Gen.Expr( genProgram )
+import Shrink( shrinkProgram, shrinkWhile )
 
-data Args' = Args'{ aCount :: Int, aSeed :: Maybe Int, aSize :: Int, aProps :: [String], aFiles :: [FilePath] }
+data Args' = Args'{ aCount :: Int, aSeed :: Maybe Int, aSize :: Int, aProps :: [String], aFiles :: [FilePath], aShrinks :: [FilePath] }
 
 usage :: String
-usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower]... [--sample] [--check FILE]..."
+usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower]... [--sample] [--check FILE]... [--shrink FILE]..."
 
 parseArgs :: [String] -> Either String Args'
-parseArgs = go (Args' 1000 Nothing 30 [] [])
+parseArgs = go (Args' 1000 Nothing 30 [] [] [])
   where
     go a args
       = case args of
-          [] -> Right a{ aProps = if null (aProps a) && null (aFiles a) then allProps else reverse (aProps a) }
+          [] -> Right a{ aProps = if null (aProps a) && null (aFiles a) && null (aShrinks a) then allProps else reverse (aProps a) }
           ("-n" : n : rest) -> go a{ aCount = read n } rest
           ("--seed" : s : rest) -> go a{ aSeed = Just (read s) } rest
           ("--size" : k : rest) -> go a{ aSize = read k } rest
           ("--property" : p : rest) | p `elem` allProps -> go a{ aProps = p : aProps a } rest
           ("--check" : f : rest) -> go a{ aFiles = aFiles a ++ [f] } rest
+          ("--shrink" : f : rest) -> go a{ aShrinks = aShrinks a ++ [f] } rest
           ("--sample" : rest) -> go a{ aProps = "sample" : aProps a } rest
           _ -> Left usage
     allProps = ["gen", "roundtrip", "roundtrip-lowered", "lower"]
@@ -71,7 +78,8 @@ main
          Left msg -> putStrLn msg >> exitFailure
          Right a -> do oks <- mapM (run a) (aProps a)
                        foks <- mapM checkFile (aFiles a)
-                       if and (oks ++ foks) then return () else exitFailure
+                       soks <- mapM shrinkFile (aShrinks a)
+                       if and (oks ++ foks ++ soks) then return () else exitFailure
 
 run :: Args' -> String -> IO Bool
 run a "sample"
@@ -114,6 +122,33 @@ checkFile f
   where
     report what errs = putStrLn (what ++ ": " ++ if null errs then "ok" else unlines ("" : errs))
 
+-- Shrink a printed program while its lowering fails in the same pass with the same error, and
+-- print the result.
+shrinkFile :: FilePath -> IO Bool
+shrinkFile f
+  = do s <- readFile f
+       putStrLn ("--- shrinking " ++ f)
+       case parseProgram M.empty M.empty M.empty s of
+         Left err -> putStrLn ("parse error: " ++ err) >> return False
+         Right q -> do let p = fst (annotateProgram q)
+                       mbkey <- failure p
+                       case mbkey of
+                         Nothing -> putStrLn "the program does not fail to lower" >> return False
+                         Just key -> do p' <- shrinkWhile (fmap (== Just key) . failure) p
+                                        putStrLn (ppr p')
+                                        putStrLn (fst key ++ ": " ++ snd key)
+                                        return True
+  where
+    -- the pass and the error (without its definition and details) of the first failure to
+    -- lower a program that `checkTypes` accepts, within 10 seconds
+    failure p
+      | not (null (checkTypes p)) = return Nothing
+      | otherwise = fmap join (timeout 10000000 (evaluate (force (firstError p))))
+    firstError p = case lowerProgram options p of
+                     (_, (pass,err) : _, _) -> Just (pass, kind err)
+                     _ -> Nothing
+    kind err = takeWhile (/= ':') (drop 2 (dropWhile (/= ':') err))
+
 --------------------------------------------------------------------------
 -- Properties
 --------------------------------------------------------------------------
@@ -126,6 +161,7 @@ instance Show Prog where
 
 instance Arbitrary Prog where
   arbitrary = Prog <$> genProgram
+  shrink (Prog p) = map Prog (shrinkProgram p)
 
 options :: Options
 options = Options{ optReuse = True, optClosed = True, optPeephole = True
