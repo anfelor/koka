@@ -575,7 +575,10 @@ substStepWith renameRoot recur scope sub expr
       JoinRec t ds e -> JoinRec (substVType sub t) [d{ joinParams = params (joinParams d) } | d <- ds] e
       _ -> expr
     params ps = let sub' = hide [x | (x,_,_) <- ps] sub in [(x,m,substVType sub' t) | (x,m,t) <- ps]
-    operands = runIdentity (descendB (Identity . substName sub) (Identity . substVWith renameRoot recur scope sub)
+    operands = case substituted of
+                 LetCast (Var z) b x e -> LetCast (Var (lastCast (scopePaths scope) z)) b x e
+                 _ -> substituted
+    substituted = runIdentity (descendB (Identity . substName sub) (Identity . substVWith renameRoot recur scope sub)
                              (\bs e -> Identity (map fst bs,e)) annotated)
     named bs = [(x,fromMaybe (renameRoot x) (pathOf (scrutVar operands) step)) | (x,step) <- bs]
     under bs = bindSub bs sub

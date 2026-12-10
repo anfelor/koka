@@ -42,7 +42,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Types( Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendA, descendB, descendV, pathOf, scrutVar )
+import Lidar.Traversal( child, descendA, descendB, descendV, lastCast, pathOf, scrutVar )
 import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
@@ -152,8 +152,9 @@ renE global ren expr
       (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
                                    Join j ws qs b' <$> renE global ren e
       (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
-      (LetCast (Var z) b x e, _) -> do x' <- record x (child (lastCast (look ren z)) SCast)
-                                       LetCast (Var (lastCast (look ren z))) (tyA b) x'
+      (LetCast (Var z) b x e, _) -> do let v = lastCast inScope (look ren z)
+                                       x' <- record x (child v SCast)
+                                       LetCast (Var v) (tyA b) x'
                                          <$> renE global (bindRen [(x,x')] ren) e
       (_, Just (bs,e)) -> do mapM_ (uncurry record) bs
                              renE global (bindRen bs ren) e
@@ -168,8 +169,6 @@ renE global ren expr
     tyV = replaceVType sub . renameType ren
     tyA = replaceAType sub . renameType ren
     inScope = renScope ren
-    -- a cast of `z` while `z.cast` is in scope (at another type, perhaps) casts that cast
-    lastCast z = if child z SCast `S.member` inScope then lastCast (child z SCast) else z
     -- an alternative whose binders are in scope
     known
           = do z <- scrut

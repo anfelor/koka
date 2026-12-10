@@ -160,6 +160,13 @@ descendB fn fv fb expr
 child :: Path -> Step -> Path
 child (Path x ss) s = Path x (ss ++ [s])
 
+-- Cast the last alias in scope: an earlier cast can have a different target type.
+lastCast :: S.Set Path -> Path -> Path
+lastCast scope z
+  | S.member next scope = lastCast scope next
+  | otherwise = z
+  where next = child z SCast
+
 restStep :: [Int] -> Step
 restStep = SRest . sort
 
