@@ -27,7 +27,7 @@
   would have reused it. An extracted `let` becomes a `let glob` of its global, and an extracted
   operand is read by a `let glob` before the node that uses it. Their variables are persistent,
   so their owned uses need no `dup`: the pass removes the dups and drops that Perceus gave an
-  extracted `let`, and the uniqueness tests of it (`persist`). The values that an extracted value
+  extracted `let`, and the uniqueness tests of it and of the variables below it (`persist`). The values that an extracted value
   consumed lose a consumption: a closed `let` whose occurrences were all in replaced values is
   removed, any other that is not persistent gets a `drop` in place of the consumption.
 
@@ -364,8 +364,9 @@ keptLets gs names body = go S.empty (S.toList used)
 
 -- The body of a `let glob` that binds `x` in place of an owned variable: without the dups and
 -- drops of `x` and of the variables below it with its blocks, which are persistent, and with each
--- uniqueness test of one replaced by its shared branch, as a persistent block is never unique.
--- The dups of the contents of its boxes stay, as these are still counted.
+-- uniqueness test of a variable below `x` replaced by its shared branch: those variables are
+-- borrowed, and their blocks are never unique, as the global keeps a reference to them. The dups
+-- of the contents of its boxes stay, as these are still counted.
 persist :: Path -> VExpr -> VExpr
 persist x = go
   where
@@ -373,7 +374,7 @@ persist x = go
     go e = case e of
              Dup _ p e' | mine p -> go e'
              Drop p e' | mine p -> go e'
-             IsUnique p _ e2 | mine p -> go e2
+             IsUnique p _ e2 | p `within` x -> go e2
              _ -> mapAll (const go) e
 
 -- the variables that a value consumes, with the captures of its closures
