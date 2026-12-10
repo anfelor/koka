@@ -31,7 +31,8 @@
   copy (which are unique), `null` (the dummy, which never reaches the binder of `[is-null]`),
   or a call to a function with a unique result. The jumps that enter a recursive join point
   can copy a shared argument for a promoted parameter once per loop instead of once per
-  iteration. Then `ctx-copy v` of a unique `v` is `v` (`kk_cctx_copy` only copies a shared
+  iteration. A nullable context cannot be copied directly, so its entry arguments must
+  already be unique. Then `ctx-copy v` of a unique `v` is `v` (`kk_cctx_copy` only copies a shared
   context): `let x = ctx-copy v in e` becomes `e[x := v]`. `CheckLinear` validates the result.
 
   The body of a closure is a scope of its own, in which the variables it captures are owned.
@@ -122,7 +123,9 @@ facts env js expr
       JoinRec _ ds e
         -> let js' = M.union (M.fromList [(j,[m | (_,m,_) <- ps]) | JoinDef j _ ps _ <- ds]) js
            in mconcat [point ps (hasCopy body) (fvE body `S.difference` S.fromList [x | (x,_,_) <- ps])
-                             (concatMap (jumpArgs j . joinBody) ds) <> facts env js' body
+                             (concatMap (jumpArgs j . joinBody) ds)
+                       <> mempty{ fFlows = [(x,FVal v) | vs <- jumpArgs j e, ((x,_,VOrNull _),v) <- zip ps vs] }
+                       <> facts env js' body
                       | JoinDef j _ ps body <- ds]
               <> facts env js' e
       Let x t e1 _ -> bound x t e1 <> sub
