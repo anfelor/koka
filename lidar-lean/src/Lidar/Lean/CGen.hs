@@ -35,7 +35,7 @@ import Prettyprinter( Doc, pretty, vsep, hsep, nest, hardline, (<+>), layoutPret
 import Prettyprinter.Render.String( renderString )
 import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
-import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, uniqueGamma )
+import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, reuseDef, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
 import Lidar.Layout( shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
@@ -549,7 +549,7 @@ genE cx dest expr
       -- the credit needs no copy of the contents, as a box written into it writes all fields
       CopyRu z r e -> freshCtor copyRuGamma z r e
       AllocRu z r e -> freshCtor allocRuGamma z r e
-      ReuseBox{} -> fail ("reuse after DropSpec: " ++ show expr)
+      ReuseBox t r e -> liftQ (reuseDef (cxGamma cx) t r e) >>= genE cx dest
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
