@@ -589,7 +589,8 @@ genAVal ctx n a
       AForall _ _ -> funs
       _ -> return Nothing
   where
-    funs = case [Fun f | (f, SigFun tvs ps _ r _) <- M.toList (geSigs (cEnv ctx)), alphaEq a (forallA tvs (AFun ps r))] of
+    funs = case [Fun f | (f, SigFun tvs ps _ r _) <- M.toList (geSigs (cEnv ctx))
+                       , all ((== Owned) . fst) ps, alphaEq a (forallA tvs (AFun ps r))] of
              [] -> return Nothing
              fs -> Just <$> g (elements fs)
     lam ps r = do xs <- mapM (const freshRoot) ps

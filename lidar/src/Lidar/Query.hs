@@ -544,7 +544,9 @@ inferA :: Env -> Gamma -> AVal -> Q AType
 inferA env g val
   = case val of
       Fun f -> case M.lookup f (envSigs env) of
-                 Just (SigFun tvs ps _ r _) -> return (forallA tvs (AFun ps r))
+                 Just (SigFun tvs ps _ r _)
+                   | all ((== Owned) . fst) ps -> return (forallA tvs (AFun ps r))
+                   | otherwise -> Left ("static closure requires owned parameters: " ++ show f)
                  _ -> Left ("unknown function " ++ show f)
       UnitA -> return AUnit
       InjA i a v -> case a of
