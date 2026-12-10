@@ -106,7 +106,7 @@ run a p
 
 -- Check a printed program (a counterexample, say): parse and annotate it, then report the
 -- errors of the input check, of the full check after `pathsProgram` (with the program it
--- checked), and of the lowering.
+-- checked), and of the lowering (with the program after the failing pass).
 checkFile :: FilePath -> IO Bool
 checkFile f
   = do s <- readFile f
@@ -115,12 +115,13 @@ checkFile f
          Left err -> putStrLn ("parse error: " ++ err) >> return False
          Right q -> do let (p,msgs) = annotateProgram q
                            p' = pathsProgram p
-                           (_,errs,_) = lowerProgram options p
+                           (lowered,errs,_) = lowerProgram options p
                        report "annotate" (concatMap snd msgs)
                        report "checkTypes" (checkTypes p)
                        report "checkProgram after paths" (checkProgram p')
                        unless (null (checkProgram p')) (putStrLn (ppr p'))
                        report "lowerProgram" [pass ++ ": " ++ err | (pass,err) <- errs]
+                       unless (null errs) (putStrLn (ppr lowered))
                        return (null errs)
   where
     report what errs = putStrLn (what ++ ": " ++ if null errs then "ok" else unlines ("" : errs))
