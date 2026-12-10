@@ -35,10 +35,11 @@
     duplicated descendants (and `y` into a reuse credit) if `y` is unique. One level at a
     time: a descendant in the contents of a further box, under a pointer `q` in the contents
     of `y`, is not duplicated itself, but `q` is, and settled after the drop of `y`, so that
-    `Reuse` sees a drop of each box. Drop specialization fuses the levels again where it did
-    not use the inner block.
+    `Reuse` sees a drop of each box. Likewise a dead pointer in the fields of the contents
+    whose box is bound is duplicated and dropped after `y`. Drop specialization fuses the
+    levels again where `Reuse` did not use the inner block.
   So a test such as `is-red(r)` does not duplicate `r`, and a nested pattern reuses the inner
-  block where the outer value is dead.
+  blocks where the outer value is dead, also those of dead fields.
 
   A destructuring of a variable `x` that only reads it (`Body`) takes over the references that
   end at its start, and ends them in its branches instead: those of the owners of `x`, so
@@ -81,7 +82,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Passes.Common( boxOf, keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
@@ -246,11 +247,18 @@ pointer t
       V v -> isPtr v
       A _ -> True
 
+-- the bound proper descendants of a variable, in ascending order
+below :: PEnv -> Path -> [(Path,Ty)]
+below pe z = M.toAscList (M.takeWhileAntitone (`within` z) (M.dropWhileAntitone (<= z) (peGamma pe)))
+
 -- the children of a variable that are bound and not of a trivial type
 childrenOf :: PEnv -> Path -> [Path]
-childrenOf pe z
-  = [x | (x,t) <- takeWhile ((`within` z) . fst) (M.toAscList (M.dropWhileAntitone (<= z) (peGamma pe)))
-       , length (stepsFrom z x) == 1, not (trivialTy (peEnv pe) t)]
+childrenOf pe z = [x | (x,t) <- below pe z, length (stepsFrom z x) == 1, not (trivialTy (peEnv pe) t)]
+
+-- The longest bound alias of a pointer that is not trivial, whose type shows the most of it,
+-- through which it is dropped.
+longestAlias :: PEnv -> Path -> Path
+longestAlias pe x = last (x : [y | (y,_) <- below pe x, all keepsPtr (stepsFrom x y), not (trivialVar pe y)])
 
 -- scope starts
 
@@ -294,7 +302,9 @@ enter pe live es body
 -- the way to them (an alias of `z` or `z` itself), the box is dropped instead, which drop
 -- specialization turns into a move of the duplicated descendants if the box is unique. A
 -- descendant in the contents of a box under a pointer `q` in those contents hands over through
--- `q`: `q` is duplicated in its place, and settled after the drop.
+-- `q`: `q` is duplicated in its place, and settled after the drop. A dead pointer in the fields
+-- of the contents whose box is bound is duplicated as well, and dropped after the drop (through
+-- that box), so that `Reuse` may use its block.
 settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
@@ -309,8 +319,9 @@ settle pe live z body
                    p@(Path r ss):_ -> do
                      let handed = [(x,q) | x <- xs, x `within` p, Just q <- [pointerAbove p x]]
                          qs = nub (map snd handed)
-                     ys <- dupsOf pe (nub [fromMaybe x (lookup x handed) | x <- xs])
-                     body' <- foldM (\e q -> settle pe live q e) body (reverse qs)
+                         dead = deadPointers p xs
+                     ys <- dupsOf pe (S.toAscList (S.fromList ([fromMaybe x (lookup x handed) | x <- xs] ++ dead)))
+                     body' <- dropNames pe dead =<< foldM (\e q -> settle pe live q e) body (reverse qs)
                      return (compose (map (Dup 1) ys) (Drop (Path r (init ss)) body'))
                    [] -> do ys <- dupsOf pe xs
                             compose (map (Dup 1) ys) <$> dropNames pe [z] body
@@ -324,6 +335,14 @@ settle pe live z body
                          (as,_:_) | let q = foldl child p as, Just _ <- contentsOn q x
                                   , M.member q (peGamma pe), ownable pe q -> Just q
                          _ -> Nothing
+    -- the bound pointers in the fields of the contents `p` that are dead (not above or below a
+    -- live descendant `xs`) and whose box is bound
+    deadPointers p xs
+      = [q | (q,t) <- below pe p, all isField (stepsFrom p q), pointer t, ownable pe q
+           , not (any (\x -> x `within` q || q `within` x) xs), boxOf q (longestAlias pe q)]
+    isField s = case s of
+                  SField _ _ -> True
+                  _ -> False
 
 -- Discard variables using their types, expanding unboxed aggregates into moves. An
 -- aggregate whose children are bound is discarded by discarding its children. A product
@@ -331,10 +350,8 @@ settle pe live z body
 -- is discarded through its longest bound alias that is not trivial, whose type shows the most
 -- of it.
 dropNames :: PEnv -> [Path] -> VExpr -> P VExpr
-dropNames pe xs e = foldM (\body x -> step body (longestAlias x)) e (reverse xs)
+dropNames pe xs e = foldM (\body x -> step body (longestAlias pe x)) e (reverse xs)
   where
-    longestAlias x = last (x : [y | (y,_) <- takeWhile ((`within` x) . fst) (M.toAscList (M.dropWhileAntitone (<= x) (peGamma pe)))
-                                  , all keepsPtr (stepsFrom x y), not (trivialVar pe y)])
     step body x = do t <- tyOfVar pe x
                      case t of
                        V (VCell _ _) -> fail ("a cell that is not filled: " ++ show x)

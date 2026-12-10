@@ -796,6 +796,11 @@ transferOf g expr
        ways <- mapM (wayTo (child z SContents) inside) inside
        return (others,zip inside ways,z,s,ru,e)
 
+-- `b` is the box of the pointer `q`: its dereference, through destructurings that keep it. Perceus
+-- drops a pointer in the contents of a box through it, and DropSpec fuses that level.
+boxOf :: Path -> Path -> Bool
+boxOf q b = b `within` q && take 1 (stepsFrom q b) == [SDeref] && all sameBlock (stepsFrom q b)
+
 -- the dups before a drop or drop-reuse
 dupsThenDrop :: VExpr -> Maybe ([Path],Path,Maybe Path,VExpr)
 dupsThenDrop (Dup 1 x e) = (\(xs,z,ru,r) -> (x:xs,z,ru,r)) <$> dupsThenDrop e

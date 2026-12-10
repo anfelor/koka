@@ -32,8 +32,10 @@
 
     dup ȳ; dup q; drop z; dup x̄; drop b; e   ~>   dup ȳ; dup x̄; drop z; e
 
-  Where `b` is still dropped plainly (`Reuse` did not use its block), the levels are fused
-  first, from the inside out, as on the right. Then, as in Koka's Parc, a descendant that is
+  It drops a dead pointer `q` in the contents the same way, with no `x̄`. Where `b` is still
+  dropped plainly (`Reuse` did not use its block), the levels are fused first, from the inside
+  out, as on the right; a level whose box became a `drop-reuse` stays, and the levels after it
+  are fused past it. Then, as in Koka's Parc, a descendant that is
   under a pointer in the contents is duplicated in the unique branch as well, and the box on
   the way to it is dropped, which is specialized in turn: the unique branch of a nested pattern
   reuses the inner block too.
@@ -59,8 +61,8 @@ import Data.Functor.Identity( runIdentity )
 import Data.List( nub )
 import Lidar.Syntax
 import Lidar.Build( compose )
-import Lidar.Traversal( child, descendAll, fieldsAt, sameBlock, stepsFrom, within )
-import Lidar.Passes.Common( Way(..), transferOf, dupsThenDrop, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
+import Lidar.Traversal( child, descendAll, fieldsAt, stepsFrom, within )
+import Lidar.Passes.Common( Way(..), boxOf, transferOf, dupsThenDrop, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, liftE, local, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
 
@@ -79,7 +81,8 @@ dropSpecProgram :: Program -> (Program,[String])
 dropSpecProgram prog = perBody (\d -> evalM (dsE (fuse (defBody d))) (envOf prog,defGamma d) (freshFor d)) prog
 
 -- Fuse the levels of a nested transfer whose inner box is dropped plainly (see the top): the
--- dups of the inner transfer take the place of that of its pointer `q`.
+-- dups of the inner transfer take the place of that of its pointer `q`. The levels whose box
+-- `Reuse` used stay, and fusion looks past them.
 fuse :: VExpr -> VExpr
 fuse = runIdentity . go
   where
@@ -87,14 +90,17 @@ fuse = runIdentity . go
     fuseAt expr
       = case dupsThenDrop expr of
           Just (ys,z,ru,rest)
-            | Just (xs,b,e) <- plainDrop rest
-            , (before,_:after) <- break (\q -> q `within` child z SContents && boxOf q b) ys
-            -> fuseAt (compose (map (Dup 1) (before ++ xs ++ after)) (maybe (Drop z) (DropRu z) ru e))
+            | Just (ys',e) <- plainLevel (child z SContents) ys rest
+            -> fuseAt (compose (map (Dup 1) ys') (maybe (Drop z) (DropRu z) ru e))
           _ -> expr
-    plainDrop (Dup 1 x e) = (\(xs,b,r) -> (x:xs,b,r)) <$> plainDrop e
-    plainDrop (Drop b e) = Just ([],b,e)
-    plainDrop _ = Nothing
-    boxOf q b = b `within` q && take 1 (stepsFrom q b) == [SDeref] && all sameBlock (stepsFrom q b)
+    -- the dups `ys` with the first plain level below the contents `p` fused in, and what remains
+    plainLevel p ys expr
+      = do (xs,b,ru,e) <- dupsThenDrop expr
+           (before,_:after) <- Just (break (\q -> q `within` p && boxOf q b) ys)
+           case ru of
+             Nothing -> Just (before ++ xs ++ after,e)
+             Just r -> do (ys',e') <- plainLevel p ys e
+                          Just (ys',compose (map (Dup 1) xs) (DropRu b r e'))
 
 dsE :: VExpr -> D VExpr
 dsE expr
