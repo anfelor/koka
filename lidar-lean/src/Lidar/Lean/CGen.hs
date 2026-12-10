@@ -550,6 +550,7 @@ genE cx dest expr
       CopyRu z r e -> freshCtor copyRuGamma z r e
       AllocRu z r e -> freshCtor allocRuGamma z r e
       DropRu{} -> fail ("drop-reuse after DropSpec: " ++ show expr)
+      ReuseBox{} -> fail ("reuse after DropSpec: " ++ show expr)
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
