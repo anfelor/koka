@@ -12,6 +12,7 @@
 
   A FIP function makes no allocations or deallocations when its owned arguments are unique.
   The check runs a definition under that assumption: `if-unique` takes its first branch,
+  a transfer of the contents of a box (`transferOf`) moves them instead of sharing them,
   and a credit is full where it is bound at a full type (`[unbox-ru]`), in the first
   branch of `if-full`, and where it is the result of such a branch (through a `let` or a
   jump). On these paths:
@@ -56,7 +57,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within )
 import Lidar.Pretty( ppr )
-import Lidar.Passes.Common( recGroups, trivialTy )
+import Lidar.Passes.Common( Way(..), recGroups, transferOf, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
 import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
@@ -269,13 +270,18 @@ fipE expr
         -> do full <- isFull r
               when full (require mayDealloc ("freeing the reuse credit " ++ show r ++ " causes deallocation"))
               fipE e
+      -- a transfer moves the descendants it passes on (DropSpec puts the dups of a transfer
+      -- into the shared branch); the others are counted as dups, which over-approximates those
+      -- under an inner box, made only by DropSpec's fusion
       Dup _ x e
-        -> do t <- typeOfVar x
-              u <- untracked t
-              b <- isBorrowed x
-              unless (u || (b && isFun t))
-                (require mayAlloc ("the variable " ++ show x ++ " is duplicated (causing sharing and preventing reuse)"))
-              fipE e
+        -> do g <- asks fGamma
+              case transferOf g expr of
+                Just (others,ways,z,_,ru,e')
+                  -> do mapM_ dup (others ++ [y | (y,w) <- ways, w /= Moved])
+                        fipE (maybe (Drop z) (DropRu z) ru e')
+                Nothing
+                  -> do dup x
+                        fipE e
       IsUnique x e1 _ -> local (\fe -> fe{ fGamma = uniqueGamma (fGamma fe) x }) (fipE e1)
       IfFull r e1 e2
         -> do full <- isFull r
@@ -333,6 +339,11 @@ fipE expr
       Memoize _ _ _ w -> operands [w]
       _ -> fail ("unexpected expression: " ++ ppr expr)
   where
+    dup x = do t <- typeOfVar x
+               u <- untracked t
+               b <- isBorrowed x
+               unless (u || (b && isFun t))
+                 (require mayAlloc ("the variable " ++ show x ++ " is duplicated (causing sharing and preventing reuse)"))
     operands vs = do cs <- mapM fipV vs
                      return (mconcat cs,False)
     isFun t = case t of
