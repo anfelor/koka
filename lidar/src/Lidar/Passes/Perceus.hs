@@ -31,13 +31,11 @@
     hands it over to its fields, another non-pointer to its bound children (`z.fst` and `z.snd`
     once `z` is destructured), and a pointer duplicates its topmost live descendants and is
     dropped. Where these are in the contents of a box `y` on the way to them (an alias of `z`
-    or `z` itself), `y` is dropped instead, which drop specialization turns into a move of the
-    duplicated descendants (and `y` into a reuse credit) if `y` is unique. One level at a
-    time: a descendant in the contents of a further box, under a pointer `q` in the contents
-    of `y`, is not duplicated itself, but `q` is, and settled after the drop of `y`, so that
-    `Reuse` sees a drop of each box. Likewise a dead pointer in the fields of the contents
-    whose box is bound is duplicated and dropped after `y`. Drop specialization fuses the
-    levels again where `Reuse` did not use the inner block.
+    or `z` itself) whose block can be reused, `let r = reuse y in free r; ..` moves the
+    contents out of `y` instead, and the contents hand their reference over in turn: their
+    dead fields are dropped, and a dead inner box with live descendants is settled the same
+    way, one level at a time. Drop specialization turns the form into a move of the contents
+    (and the block into a credit) if `y` is unique, and `Reuse` sees a `free` of each block.
   So a test such as `is-red(r)` does not duplicate `r`, and a nested pattern reuses the inner
   blocks where the outer value is dead, also those of dead fields.
 
@@ -76,14 +74,12 @@ import qualified Data.Set as S
 import Control.Monad( foldM, unless )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( runIdentity )
-import Data.List( nub )
-import Data.Maybe( fromMaybe )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( boxOf, keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
-import Lidar.Env( Env(..), envOf, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
 
@@ -298,13 +294,11 @@ enter pe live es body
 -- The variable `z` is dead, but some of its descendants are live (an alias of `z` would make
 -- `z` live, see `usesOf`). A product hands its reference over to its fields (projecting those
 -- that are not bound), another non-pointer to its bound children. Otherwise its topmost live
--- descendants are duplicated and `z` is dropped; or, if they are in the contents of a box on
--- the way to them (an alias of `z` or `z` itself), the box is dropped instead, which drop
--- specialization turns into a move of the duplicated descendants if the box is unique. A
--- descendant in the contents of a box under a pointer `q` in those contents hands over through
--- `q`: `q` is duplicated in its place, and settled after the drop. A dead pointer in the fields
--- of the contents whose box is bound is duplicated as well, and dropped after the drop (through
--- that box), so that `Reuse` may use its block.
+-- descendants are duplicated and `z` is dropped; or, if they are in the contents `t.contents`
+-- of a box `t` on the way to them (an alias of `z` or `z` itself), the box is dropped instead.
+-- Where its block can be reused, `let r = reuse t in free r; e` moves the contents out instead
+-- (the other live descendants are duplicated), and they are settled in turn, one level at a
+-- time; `Reuse` may keep the block for an allocation in place of the `free`.
 settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
@@ -316,13 +310,16 @@ settle pe live z body
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
          _ -> do let xs = topBelow z live
                  case [p | x <- xs, Just p <- [contentsOn z x]] of
-                   p@(Path r ss):_ -> do
-                     let handed = [(x,q) | x <- xs, x `within` p, Just q <- [pointerAbove p x]]
-                         qs = nub (map snd handed)
-                         dead = deadPointers p xs
-                     ys <- dupsOf pe (S.toAscList (S.fromList ([fromMaybe x (lookup x handed) | x <- xs] ++ dead)))
-                     body' <- dropNames pe dead =<< foldM (\e q -> settle pe live q e) body (reverse qs)
-                     return (compose (map (Dup 1) ys) (Drop (Path r (init ss)) body'))
+                   p@(Path r ss):_
+                     | let y = Path r (init ss), Right s <- reusable y
+                     -> do ys <- dupsOf pe [x | x <- xs, not (x `within` p)]
+                           ru <- fresh "ru"
+                           let readP = if M.member p (peGamma pe) then id else Unbox y p
+                           body' <- if p `elem` xs then return body else settle (bind pe [(p,V s)]) live p body
+                           return (compose (map (Dup 1) ys) (readP (ReuseBox y ru (Free ru body'))))
+                     | otherwise
+                     -> do ys <- dupsOf pe xs
+                           return (compose (map (Dup 1) ys) (Drop (Path r (init ss)) body))
                    [] -> do ys <- dupsOf pe xs
                             compose (map (Dup 1) ys) <$> dropNames pe [z] body
   where
@@ -330,19 +327,13 @@ settle pe live z body
     contentsOn y x = case break (not . keepsPtr) (stepsFrom y x) of
                        (as,SContents:_) -> Just (foldl child y (as ++ [SContents]))
                        _ -> Nothing
-    -- the pointer in the contents `p` on the way to `x`, if `x` is in the contents of its box
-    pointerAbove p x = case break (== SDeref) (stepsFrom p x) of
-                         (as,_:_) | let q = foldl child p as, Just _ <- contentsOn q x
-                                  , M.member q (peGamma pe), ownable pe q -> Just q
-                         _ -> Nothing
-    -- the bound pointers in the fields of the contents `p` that are dead (not above or below a
-    -- live descendant `xs`) and whose box is bound
-    deadPointers p xs
-      = [q | (q,t) <- below pe p, all isField (stepsFrom p q), pointer t, ownable pe q
-           , not (any (\x -> x `within` q || q `within` x) xs), boxOf q (longestAlias pe q)]
-    isField s = case s of
-                  SField _ _ -> True
-                  _ -> False
+    -- the contents of a box whose block can be reused
+    reusable y = do t <- maybe (Left "unbound") Right (M.lookup y (peGamma pe))
+                    case t of
+                      A a -> do s <- boxContents a
+                                _ <- reuseSize s
+                                return s
+                      V _ -> Left "not a box"
 
 -- Discard variables using their types, expanding unboxed aggregates into moves. An
 -- aggregate whose children are bound is discarded by discarding its children. A product

@@ -51,17 +51,17 @@
                                   let r = (if-unique z then (let @ r' = z in discard z.contents; ret r')
                                            else (drop z; ret no-reuse n)) in e
 
-  A `let r = reuse t in e` moves the contents of `t` out (their fields are read before it). The
-  drops of fields `f̄` of the contents at the start of `e` (and the dereferences of pointer fields
-  among them, which move before the form) move into its unique branch, and cancel the dups of
-  the shared one, which duplicates the other fields:
+  A `let r = reuse t in e` moves the contents of `t` out (Perceus makes it). The drops of fields
+  `f̄` of the contents at the start of `e` (and the projections and dereferences of fields among
+  them, which move before the form) move into its unique branch, and cancel the dups of the
+  shared one, which duplicates the other fields:
 
     let r = reuse t in drop f̄; e
       ~>  join j(r) = e
           if-unique t then (let @ r' = t in drop f̄; jump j(r'))
           else (dup <fields of t.contents not in f̄>; drop t; jump j(no-reuse n))
 
-  Where `e` starts with `free r`, the unique branch frees the block instead and the join point
+  Where `free r` comes before or after the drops, the unique branch frees the block instead and the join point
   takes no credit; this plain case is left as `dup <fields not in f̄>; drop t; e` under the same
   condition as a plain drop. A form not followed by drops or `free r` becomes its definition
   (`reuseDef`).
@@ -72,7 +72,7 @@ import qualified Data.Map as M
 import Control.Monad( foldM )
 import Lidar.Syntax
 import Lidar.Build( compose )
-import Lidar.Traversal( child, fieldsAt, stepsFrom, subexprs, within )
+import Lidar.Traversal( child, fieldsAt, scrutVar, stepsFrom, subexprs, within )
 import Lidar.Passes.Common( Way(..), transferOf, underLevels, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, get, liftE, local, put, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit, reuseBoxGamma, reuseDef )
@@ -167,12 +167,12 @@ dropReuse z r e
        return (readY (Let r t (IsUnique z (UnboxRu z discard) (Drop z (Ret (NoReuse n desc)))) body))
 
 -- `let r = reuse t in e`. The drops of fields of `t.contents` at the start of `e` move into its
--- unique branch, whose shared branch duplicates the other fields instead (the dereferences of
--- pointer fields among them move before it). A plain drop (`free r` after the drops) is not
--- specialized if the drops are more than `dropsPerPassed` per field passed on. Without drops
--- or `free r`, it becomes its definition.
+-- unique branch, whose shared branch duplicates the other fields instead (the projections and
+-- dereferences of fields among them move before it). A plain drop (`free r` before or after the
+-- drops) is not specialized if the drops are more than `dropsPerPassed` per field passed on.
+-- Without drops or `free r`, it becomes its definition.
 reuseBox :: Path -> Path -> VExpr -> D VExpr
-reuseBox t r = reads []
+reuseBox t r = reads False []
   where
     p = child t SContents
     -- the field of `t.contents` that a drop of `y` drops: `y`, or the pointer `y` dereferences
@@ -184,24 +184,26 @@ reuseBox t r = reads []
     isField s = case s of
                   SField _ _ -> True
                   _ -> False
-    reads ds expr
+    -- `plain`: whether a `free r` was seen; `ds`: the drops seen, with the fields they drop
+    reads plain ds expr
       = case expr of
-          Deref (Var x) _ _ | Just _ <- fieldOf x -> typedChildren (reads ds) expr
-          Drop y e | Just f <- fieldOf y -> reads (ds ++ [(y,f)]) e
-          _ -> expand ds expr
-    expand ds expr
+          Free r' e | r' == r, not plain -> reads True ds e
+          Deref (Var x) _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Proj (Var x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
+          -- a dropped sum
+          Let u VUnit e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind [(u,V VUnit)] (reads plain (ds ++ [(Let u VUnit e1,f)]) e)
+          _ -> expand plain ds expr
+    expand plain ds e
       = do (env,g) <- ask
            s <- liftE (inferAVar g t >>= boxContents)
            t'@(VReuse _ n desc) <- liftE (dropRuCredit g t)
            g' <- liftE (reuseBoxGamma g t r)
-           let (plain,e) = case expr of
-                             Free r' e' | r' == r -> (True,e')
-                             _ -> (False,expr)
-               passed = dupExcept env g (map snd ds) p s
-               dropped = compose [Drop y | (y,_) <- ds]
+           let passed = dupExcept env g (map snd ds) p s
+               dropped = compose (map fst ds)
            body <- withGamma (if plain then M.delete r g' else g') (dsE e)
            if null ds && not plain then liftE (reuseDef g t r body)
-           else if plain && length ds > dropsPerPassed * dups (passed (Ret UnitV)) then return (passed (Drop t body))
+           else if plain && drops (dropped (Ret UnitV)) > dropsPerPassed * dups (passed (Ret UnitV)) then return (passed (Drop t body))
            else do j <- state (freshNameFrom "dsj")
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])

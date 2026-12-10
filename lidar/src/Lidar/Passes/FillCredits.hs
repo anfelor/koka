@@ -17,10 +17,11 @@
     join j(ȳ,r : ◇n[k; z.contents : V]) = e
     if-unique z then (..; jump j(v̄,r')) else (..; jump j(w̄,no-reuse n [k; z.contents : V]))
 
-  or, for a `drop-reuse` without such variables, binds it by a `let` (`dropReuse`):
+  or, for a `drop-reuse` without such variables, binds it by a `let` (`dropReuse`, or
+  `reuseDef` for a `reuse`, whose shared branch starts with `dup z.contents`):
 
     let r : ◇n[k; z.contents : V] = if-unique z then (let @ r' = z in ..; ret r')
-                                    else (drop z; ret no-reuse n [k; z.contents : V]) in e
+                                    else ([dup z.contents;] drop z; ret no-reuse n [k; z.contents : V]) in e
 
   The credit is the one that describes the contents of `z`. If every path of `e` allocates in
   it (`consumed`), the shared branch fills it with a copy of the block of `z` (`[copy-ru]`)
@@ -74,13 +75,22 @@ fillE expr
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IsUnique z <$> fillE u <*> (fill <$> fillE s'))
-      Let r (VReuse MaybeEmpty n p) (IsUnique z u (Drop z' (Ret (NoReuse _ _)))) e
-        | z' == z, describes z p, consumed r e
+      Let r (VReuse MaybeEmpty n p) (IsUnique z u s) e
+        | Just shared <- releases z s, describes z p, consumed r e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
               let (t,fill) = filled z r n p e c
-              Let r t (IsUnique z u' (fill (Drop z (Ret (Var c))))) <$> fillE e
+              Let r t (IsUnique z u' (fill (shared (Ret (Var c))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
+
+-- The shared branch of a `let`-bound credit for the block of `z`, `[dup z.contents;] drop z;
+-- ret no-reuse ..`, without its result
+releases :: Path -> VExpr -> Maybe (VExpr -> VExpr)
+releases z s
+  = case s of
+      Drop z' (Ret (NoReuse _ _)) | z' == z -> Just (Drop z)
+      Dup 1 y (Drop z' (Ret (NoReuse _ _))) | y == child z SContents, z' == z -> Just (Dup 1 y . Drop z)
+      _ -> Nothing
 
 -- the description of a credit for the block of `z`
 describes :: Path -> Maybe Contents -> Bool

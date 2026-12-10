@@ -8,9 +8,9 @@
 
 {- Drop-guided reuse (after Perceus, before drop specialization).
 
-  A drop of a box that is a heap block becomes a `let r = drop-reuse z in e`: if the box was
-  unique, its block is kept as a reuse credit `r` (`DropSpec` expands the form). A
-  `free` of a credit (from `Lazy`) keeps the credit instead. A box of the same
+  A drop of a box that is a heap block becomes `let r = reuse z in drop z.contents; e`: if the
+  box was unique, its block is kept as a reuse credit `r` (`DropSpec` expands the form). A
+  `free` of a credit (from Perceus's `reuse`, or from `Lazy`) keeps the credit instead. A box of the same
   size that is allocated in the continuation of the drop uses that block. A credit
   that is used in some branch of a case is freed in the other branches.
   Credit descriptions follow payload destructuring and credit aliases, allowing
@@ -33,9 +33,9 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
-import Lidar.Passes.Common( defGamma, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
+import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -176,7 +176,7 @@ ruE expr
                   Right n -> do r <- fresh
                                 g <- asks reGamma
                                 t <- liftE (dropRuCredit g x)
-                                bind [(r,V t)] (offer r n (return . DropRu x r) (Drop x) e)
+                                bind [(r,V t)] (offer r n (reuseDrop x r) (Drop x) e)
                   -- A single-constructor datatype (such as FIP padding) can hide
                   -- a reusable box. Unrolling transfers ownership without copying.
                   Left _ | Right b@(ABox s) <- dataBody env a, Right _ <- reuseSize s
@@ -259,6 +259,16 @@ finishJoin j tvs ps body rs entry
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
        return (Join j tvs (ps ++ [(r,Owned,VReuse MaybeEmpty n (describe d)) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+
+-- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
+reuseDrop :: Path -> Path -> VExpr -> R VExpr
+reuseDrop x r e
+  = do re <- ask
+       s <- liftE (inferAVar (reGamma re) x >>= boxContents)
+       let y = child x SContents
+           readY = if M.member y (reGamma re) then id else Unbox x y
+       dropped <- dropValue (trivialTy (reEnv re)) fresh (scopeOf (y : M.keys (reGamma re))) y (V s) e
+       return (readY (ReuseBox x r dropped))
 
 -- Make a credit available in the continuation; retain the original operation if unused.
 offer :: Path -> Int -> (VExpr -> R VExpr) -> (VExpr -> VExpr) -> VExpr -> R VExpr
