@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Whole-program type validation; Query implements the typing rules.
-module Lidar.Passes.CheckTypes( checkProgram, checkTypes ) where
+module Lidar.Passes.CheckTypes( checkProgram, checkTypes, checkTypeVars ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S

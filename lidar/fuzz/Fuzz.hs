@@ -30,6 +30,7 @@ module Main( main ) where
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.List( isPrefixOf )
+import Data.Either( isRight )
 import Control.Monad( unless, join )
 import Control.DeepSeq( force )
 import Control.Exception( evaluate )
@@ -42,7 +43,7 @@ import Test.QuickCheck.Gen( unGen )
 import Lidar
 import Lidar.Types( inst )
 import Lidar.Passes.Paths( pathsProgram )
-import Lidar.Passes.CheckTypes( checkProgram )
+import Lidar.Passes.CheckTypes( checkProgram, checkTypeVars )
 import Lidar.Traversal( bindersE, subexprs, lamsV, descendE, mapV, mapA )
 import Data.Functor.Identity( Identity(..) )
 import Data.Functor.Const( Const(..) )
@@ -142,7 +143,7 @@ shrinkFile f
     -- the pass and the error (without its definition and details) of the first failure to
     -- lower a program that `checkTypes` accepts, within 10 seconds
     failure p
-      | not (null (checkTypes p)) = return Nothing
+      | not (accepted p) = return Nothing
       | otherwise = fmap join (timeout 10000000 (evaluate (force (firstError p))))
     firstError p = case lowerProgram options p of
                      (_, (pass,err) : _, _) -> Just (pass, kind err)
@@ -169,6 +170,11 @@ options = Options{ optReuse = True, optClosed = True, optPeephole = True
                  , optFoldable = const False, optExtractable = const False
                  , optAssumeUnreachable = True }
 
+-- `checkTypes` accepts a program, and its type variables are in scope: `checkTypes` does not
+-- check this, as elaboration and the generator never break it, but shrinking can.
+accepted :: Program -> Bool
+accepted p = null (checkTypes p) && all (isRight . checkTypeVars) (progDefs p)
+
 prop_gen :: Prog -> Property
 prop_gen (Prog p)
   = let errs = checkTypes p
@@ -189,14 +195,14 @@ prop_roundTrip (Prog p0)
 
 prop_roundTripLowered :: Prog -> Property
 prop_roundTripLowered (Prog p)
-  = null (checkTypes p) ==>
+  = accepted p ==>
     within 10000000 $
     let (q,errs,_) = lowerProgram options p
     in classify (not (null errs)) "lowering failed" (roundTrip q)
 
 prop_lower :: Prog -> Property
 prop_lower (Prog p)
-  = null (checkTypes p) ==>
+  = accepted p ==>
     within 10000000 $
     let (_,errs,_) = lowerProgram options p
     in counterexample (unlines [pass ++ ": " ++ err | (pass,err) <- errs]) (null errs)
