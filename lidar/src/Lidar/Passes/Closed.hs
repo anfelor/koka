@@ -98,7 +98,7 @@ closedBody :: Env -> (Name -> Bool) -> (Name -> Bool) -> S.Set Name -> Def -> St
 closedBody env foldable extractable group def
   = do -- the globals that lets stand for: those they read, then the extracted lets, in the
        -- order of binding, so that each finds its dependencies
-       letNames <- foldM (\m x -> case letBody env foldable gs m x of
+       letNames <- foldM (\m x -> case letBody env gs m x of
                                     Just b -> do g <- global foldable f b (fst3 (gs M.! x))
                                                  return (M.insert x g m)
                                     Nothing -> return m)
@@ -262,13 +262,11 @@ expand gs names = go
 -- `expand`). A closed call passes a let that stands for a global to a borrowed parameter,
 -- another value only without a `ptr` (which is owned, as a nullary constructor is), and to a
 -- unique one nothing that allocates or reads a global; Nothing if it cannot.
-letBody :: Env -> (Name -> Bool) -> Grounds -> M.Map Path Name -> Path -> Maybe VExpr
-letBody env foldable gs names x
+letBody :: Env -> Grounds -> M.Map Path Name -> Path -> Maybe VExpr
+letBody env gs names x
   = case gs M.! x of
       (_,GValue v,_) -> Ret <$> expand gs names v
-      (_,GCall g tys vs,_)
-        | foldable g -> Call g tys <$> mapM (expand gs names) vs
-        | otherwise -> Call g tys <$> zipWithM arg (paramModes env g (length vs)) vs
+      (_,GCall g tys vs,_) -> Call g tys <$> zipWithM arg (paramModes env g (length vs)) vs
       (_,GGlob{},_) -> Nothing
   where
     arg m v = case (m,v) of
