@@ -104,9 +104,15 @@ import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
 import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
--- the mode of the variables at and below each owner: the roots in scope, and in the body of a
--- join point the variables it captures
-type Owners = M.Map Path Mode
+-- A join capture may be passed even as unique. Keep its enclosing mode as well:
+-- it determines how many references to count when only a trivial alternative returns.
+data Owner = Bound Mode | Capture Mode
+
+enclosingMode :: Owner -> Mode
+enclosingMode (Bound m) = m
+enclosingMode (Capture m) = m
+
+type Owners = M.Map Path Owner
 
 -- the children recorded where a destructuring binds a child of their parent: those of a
 -- trivial type, and the fields of each product. A path denotes the same child in the whole
@@ -413,7 +419,7 @@ leave xs u
                    (S.filter (not . mine) (uBorrowed u)) (S.filter (not . mine) (uUnique u)) (uDiverges u))
 
 withOwners :: [(Path,Mode)] -> L a -> L a
-withOwners xs = local (\ctx -> ctx{ owners = M.union (M.fromList xs) (owners ctx) })
+withOwners xs = local (\ctx -> ctx{ owners = M.union (M.map Bound (M.fromList xs)) (owners ctx) })
 
 -- the scope of binders that are new roots with a mode
 roots :: Env -> Mode -> [(Path,Ty)] -> L Use -> L Use
@@ -424,7 +430,7 @@ roots env m bs check
 -- a body (of a function or closure) whose only variables are its parameters
 closed :: [(Path,Mode)] -> L Use -> L ()
 closed ps check
-  = do u <- local (\ctx -> ctx{ owners = M.fromList ps }) check
+  = do u <- local (\ctx -> ctx{ owners = M.map Bound (M.fromList ps) }) check
        _ <- leave ps u
        return ()
 
@@ -442,10 +448,16 @@ childMode tr z m x
 -- the mode of a variable: its mode as a descendant of the longest variable on its path that is
 -- an owner
 ownerMode :: Path -> L Mode
-ownerMode x
+ownerMode = modeOf available
+  where
+    available (Bound m) = m
+    available (Capture _) = Unique
+
+modeOf :: (Owner -> Mode) -> Path -> L Mode
+modeOf mode x
   = do os <- owners <$> ask
        tr <- get
-       case [childMode tr p (ownerOf tr p m) x | p <- x : reverse (prefixes x), Just m <- [M.lookup p os]] of
+       case [childMode tr p (ownerOf tr p (mode o)) x | p <- x : reverse (prefixes x), Just o <- [M.lookup p os]] of
          (m:_) -> return m
          [] -> fail ("unbound variable " ++ show x)
 
@@ -619,7 +631,9 @@ checkE env g js q expr
                                   -- of `z`, for example), and none below another
                                   covers y x = key tr x `within` key tr y && (key tr x /= key tr y || y < x)
                                   reps = [x | x <- xs, not (any (\y -> y /= x && covers y x) xs)]
-                              u <- local (\ctx -> ctx{ owners = M.fromList (params env ps ++ [(x,Unique) | x <- xs]) })
+                              modes <- mapM (modeOf enclosingMode) xs
+                              let capturedOwners = M.fromList (zip xs (map Capture modes))
+                              u <- local (\ctx -> ctx{ owners = capturedOwners }) $ withOwners (params env ps)
                                          (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) js q e1)
                               caps <- concat <$> mapM (captured u) reps
                               _ <- leave (params env ps ++ caps) u
@@ -734,7 +748,7 @@ destruct env g js q nulls v alts
                   u <- case [u | (False,u) <- rs, not (uDiverges u)] of
                          (u0:_) -> branches [if whole then adopt (inside (uNet u0)) u else u | (whole,u) <- rs]
                          [] | any fst rs && any (uDiverges . snd) rs
-                            -> do m <- ownerMode z
+                            -> do m <- modeOf enclosingMode z
                                   branches [if whole then adopt (held m) u else u | (whole,u) <- rs]
                          _ -> branches (map snd rs)
                   before scrutinee (return u)
