@@ -37,7 +37,6 @@ library
       Lidar.Passes.DropSpec
       Lidar.Passes.ExpandReuse
       Lidar.Passes.FillCredits
-      Lidar.Passes.FuseDrops
       Lidar.Passes.Inline
       Lidar.Passes.JoinArgs
       Lidar.Passes.Lazy

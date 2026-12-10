@@ -487,7 +487,6 @@ percExpr pe live expr
       IfFull{} -> unexpected
       UnboxRu{} -> unexpected
       CopyRu{} -> unexpected
-      DropRu{} -> unexpected
       ReuseBox{} -> unexpected
       AllocRu{} -> unexpected
       _ -> fail "unexpected destructuring form"

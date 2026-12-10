@@ -12,8 +12,7 @@
 
   A FIP function makes no allocations or deallocations when its owned arguments are unique.
   The check runs a definition under that assumption: `if-unique` takes its first branch,
-  a transfer of the contents of a box (`transferOf`) moves them instead of sharing them,
-  and a credit is full where it is bound at a full type (`[unbox-ru]`), in the first
+  `reuse` moves the contents of a box instead of sharing them, and a credit is full where it is bound at a full type (`[unbox-ru]`), in the first
   branch of `if-full`, and where it is the result of such a branch (through a `let` or a
   jump). On these paths:
 
@@ -57,9 +56,9 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within )
 import Lidar.Pretty( ppr )
-import Lidar.Passes.Common( Way(..), recGroups, transferOf, trivialTy, underLevels )
+import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
-import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
 
 -- The allocations of the most allocating path; whether there are allocations, calls to the
 -- recursive group, and both in sequence; and the types of the values boxed for polymorphism.
@@ -270,18 +269,9 @@ fipE expr
         -> do full <- isFull r
               when full (require mayDealloc ("freeing the reuse credit " ++ show r ++ " causes deallocation"))
               fipE e
-      -- a transfer moves the descendants it passes on (DropSpec puts the dups of a transfer
-      -- into the shared branch), and takes those under an inner box (fused by FuseDrops) as its
-      -- unique branch does, with another transfer after its drop
       Dup _ x e
-        -> do g <- asks fGamma
-              case transferOf g expr of
-                Just (others,ways,z,_,ru,e')
-                  -> do mapM_ dup (others ++ [y | (y,Covered) <- ways])
-                        fipE (maybe (Drop z) (DropRu z) ru (underLevels ways e'))
-                Nothing
-                  -> do dup x
-                        fipE e
+        -> do dup x
+              fipE e
       IsUnique x e1 _ -> local (\fe -> fe{ fGamma = uniqueGamma (fGamma fe) x }) (fipE e1)
       IfFull r e1 e2
         -> do full <- isFull r
@@ -300,11 +290,6 @@ fipE expr
         -> do g <- asks fGamma
               g' <- liftE (allocRuGamma g z r)
               local (\fe -> fe{ fGamma = g' }) (fipE e)
-      -- the box is unique, so its block becomes a full credit
-      DropRu x r e
-        -> do g <- asks fGamma
-              g' <- liftE (dropRuGamma g x r)
-              local (\fe -> fe{ fGamma = g' }) (withFull [r] (fipE e))
       -- the box is unique, so its contents are moved out and its block becomes a full credit
       ReuseBox t r e
         -> do g <- asks fGamma

@@ -14,16 +14,16 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
-import Data.List( nub, partition, sortOn )
+import Data.List( sortOn )
 import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Maybe( listToMaybe, fromMaybe )
-import Control.Monad( foldM, guard )
+import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
 import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken )
 import Lidar.Traversal
-import Lidar.Env( Env(..), M, dataBody, boxContents, reuseSize, ask, local )
-import Lidar.Query( Gamma, bindAll, inferVar, inferAVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, dropRuGamma, reuseBoxGamma, allocRuGamma, lockGamma )
+import Lidar.Env( Env(..), M, dataBody, ask, local )
+import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma )
 import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
 
@@ -660,7 +660,6 @@ subGammas env g expr
                            _ -> Left ("test of a non-credit: " ++ ppr t)
       UnboxRu z _ -> pure <$> unboxRuGamma g z
       CopyRu z r _ -> pure <$> copyRuGamma g z r
-      DropRu x r _ -> pure <$> dropRuGamma g x r
       ReuseBox t r _ -> pure <$> reuseBoxGamma g t r
       AllocRu z r _ -> pure <$> allocRuGamma g z r
       Lock z _ -> pure <$> lockGamma g z
@@ -782,54 +781,3 @@ tvarsA bound val
       OpenCon _ ts _  -> concatMap ftv ts
       _               -> []
 
--- A transfer: the dups of descendants of the contents of a box `z` (among other dups) that
--- Perceus makes before it drops `z`, a heap block, with the type of the contents and the way
--- that `DropSpec`'s unique branch takes each of these descendants. Instead of the drop, `Reuse`
--- may have bound its block to a credit `r` with `let r = drop-reuse z`. `DropSpec` specializes
--- exactly the transfers; under the uniqueness assumption, `CheckFip` counts their moves as such.
-transferOf :: Gamma -> VExpr -> Maybe ([Path],[(Path,Way)],Path,VType,Maybe Path,VExpr)
-transferOf g expr
-  = do (xs,z,ru,e) <- dupsThenDrop expr
-       let (inside,others) = partition (`within` child z SContents) xs
-       guard (not (null inside))
-       s <- either (const Nothing) Just (inferAVar g z >>= boxContents)
-       _ <- either (const Nothing) Just (reuseSize s)
-       ways <- mapM (wayTo (child z SContents) inside) inside
-       return (others,zip inside ways,z,s,ru,e)
-
--- `b` is the box of the pointer `q`: its dereference, through destructurings that keep it. Perceus
--- drops a pointer in the contents of a box through it, and DropSpec fuses that level.
-boxOf :: Path -> Path -> Bool
-boxOf q b = b `within` q && take 1 (stepsFrom q b) == [SDeref] && all sameBlock (stepsFrom q b)
-
--- the dups before a drop or drop-reuse
-dupsThenDrop :: VExpr -> Maybe ([Path],Path,Maybe Path,VExpr)
-dupsThenDrop (Dup 1 x e) = (\(xs,z,ru,r) -> (x:xs,z,ru,r)) <$> dupsThenDrop e
-dupsThenDrop (Drop z e) = Just ([],z,Nothing,e)
-dupsThenDrop (DropRu z r e) = Just ([],z,Just r,e)
-dupsThenDrop _ = Nothing
-
--- How the unique branch of a transfer takes a duplicated descendant of the contents
-data Way = Moved             -- passed on
-         | Covered           -- duplicated, as a descendant of another duplicated one
-         | Under Path Path   -- duplicated, under a pointer in the contents: the pointer and the
-                             -- box on the way (its dereference, through destructurings that keep it)
-         deriving Eq
-
--- the way of a duplicated descendant `x` of the contents `p` with duplicated descendants `xs`, unless
--- there is no box on the way to it under a pointer.
-wayTo :: Path -> [Path] -> Path -> Maybe Way
-wayTo p xs x
-  | any (\y -> y /= x && x `within` y) xs = Just Covered
-  | otherwise = case break (== SDeref) (stepsFrom p x) of
-                  (_,[]) -> Just Moved
-                  (as,rest) -> case break (== SContents) rest of
-                                 (bs,_:_) -> Just (Under (foldl child p as) (foldl child p (as ++ bs)))
-                                 _ -> Nothing
-
--- What the unique branch of a transfer does with the descendants `Under` a pointer: it
--- duplicates those of each box on the way, then drops the box, a transfer in turn.
-underLevels :: [(Path,Way)] -> VExpr -> VExpr
-underLevels ways e = foldr level e (nub [b | (_,Under _ b) <- ways])
-  where
-    level b rest = foldr (Dup 1) (Drop b rest) [x | (x,Under _ b') <- ways, b' == b]

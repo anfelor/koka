@@ -106,7 +106,6 @@ exE full expr
       UnboxRu z e -> UnboxRu z <$> exE (S.insert (child z SCredit) full) e
       CopyRu z r e -> CopyRu z r <$> exE (S.insert r full) e
       AllocRu z r e -> AllocRu z r <$> exE (S.insert r full) e
-      DropRu{} -> error ("Lidar.Passes.ExpandReuse: unexpected drop-reuse after DropSpec: " ++ show expr)
       ReuseBox{} -> error ("Lidar.Passes.ExpandReuse: unexpected reuse after DropSpec: " ++ show expr)
       IfFull r e1 e2 -> IfFull r <$> exE (S.insert r full) e1 <*> exE full e2
       CaseV{} -> alternatives

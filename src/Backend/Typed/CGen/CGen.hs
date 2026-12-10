@@ -919,7 +919,6 @@ genE cx dest expr
       UnboxRu v e -> genUnboxRu cx dest v e
       CopyRu z r e -> genCopyRu True cx dest z r e
       AllocRu z r e -> genCopyRu False cx dest z r e
-      DropRu{} -> failG ("drop-reuse after DropSpec: " ++ show expr)
       ReuseBox{} -> failG ("reuse after DropSpec: " ++ show expr)
       Lock z e -> genLock cx dest z e
       Gen _ e -> genE cx dest e

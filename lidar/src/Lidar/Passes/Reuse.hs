@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, reuseCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -175,7 +175,7 @@ ruE expr
               = case boxContents a >>= reuseSize of
                   Right n -> do r <- fresh
                                 g <- asks reGamma
-                                t <- liftE (dropRuCredit g x)
+                                t <- liftE (reuseCredit g x)
                                 bind [(r,V t)] (offer r n (reuseDrop x r) (Drop x) e)
                   -- A single-constructor datatype (such as FIP padding) can hide
                   -- a reusable box. Unrolling transfers ownership without copying.
@@ -208,7 +208,6 @@ ruE expr
         -> do g <- asks reGamma
               g' <- liftE (allocRuGamma g z r)
               AllocRu z r <$> withGamma g' (ruE e)
-      DropRu{} -> fail ("unexpected drop-reuse before Reuse: " ++ show expr)
       -- a `free r` in the body is offered as any other
       ReuseBox t r e
         -> do g <- asks reGamma

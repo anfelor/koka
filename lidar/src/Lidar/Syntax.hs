@@ -920,17 +920,6 @@ data VExpr
   -- Dropping a context drops its `res`.
   | Drop Path VExpr
 
-  --   Γ, r : ◇n[tag(x); x.contents : V] | J ⊢ e : W    x : Box V    |V| = n
-  --  ───────────────────────────────────────────────────────────────── [drop-ru]
-  --   Γ, x : Box V | J ⊢ let r = drop-reuse x in e : W
-  --
-  -- The paper's `[dropru]`: drops x and gives back its block as a credit if x was unique
-  -- (after dropping the rest of its contents), and an empty credit otherwise. Like the binder
-  -- of `[copy-ru]`, r is a new root. The description names `x.contents`, which need not be in
-  -- scope. Contents duplicated before the form stay owned after it, as with `[drop]`. Only
-  -- `Reuse` makes it and `DropSpec` expands it (see its header), so code generation never sees it.
-  | DropRu Path Path VExpr
-
   --   Γ, t.contents : V, r : ◇n[tag(t); t.contents : V] | J ⊢ e : W    t : Box V    |V| = n
   --  ─────────────────────────────────────────────────────────────────────── [reuse]
   --   Γ, t : Box V, t.contents : V | J ⊢ let r = reuse t in e : W
@@ -939,7 +928,8 @@ data VExpr
   -- empty otherwise). As for `[unbox-ru]`, the contents must have been read. Like the binder of
   -- `[copy-ru]`, r is a new root. Its definition (`Query.reuseDef`):
   --
-  --   let r = reuse t in e  ≜  dup t.contents; let r = drop-reuse t in e
+  --   let r = reuse t in e  ≜  let r = if-unique t then (let @ t.credit = t in ret t.credit)
+  --                                    else (dup t.contents; drop t; ret no-reuse) in e
   --
   -- `DropSpec` expands it (see its header), so code generation never sees it.
   | ReuseBox Path Path VExpr
