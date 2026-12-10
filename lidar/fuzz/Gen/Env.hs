@@ -10,10 +10,11 @@
 
   Datatypes and signatures are generated before the definitions, so that definitions can call
   each other (also mutually recursively) and datatypes can refer to each other. Types contain no
-  credits, cells, contexts, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?`
-  inside a heap block.
+  credits, cells, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?` inside a heap
+  block. Context types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
+  type of a field that a context of A can have its hole in (`holeTypes`).
 -}
-module Gen.Env( GEnv(..), TyScope(..), genEnv, genVType, genAType, genRaw, scopeOf, refTypes ) where
+module Gen.Env( GEnv(..), TyScope(..), genEnv, genVType, genAType, genRaw, scopeOf, refTypes, holeTypes ) where
 
 import qualified Data.Map as M
 import Control.Monad( replicateM, forM )
@@ -21,17 +22,21 @@ import Test.QuickCheck
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Layout( layout, checkLayout )
+import Lidar.Types( alphaEq )
+import Lidar.Env( Env(..), dataBody )
 import Gen.Names
 
 -- the environment: the module, its datatypes and signatures, and the names that get a
 -- definition, in order (the others are externals)
-data GEnv = GEnv{ geModule :: Name, geTypes :: TypeDefs, geSigs :: Sigs, geExterns :: Externs, geDefined :: [Name] }
+data GEnv = GEnv{ geModule :: Name, geTypes :: TypeDefs, geSigs :: Sigs, geExterns :: Externs, geDefined :: [Name]
+                , geCtxs :: [(AType,AType)] }
 
--- the named types (with their arity) and the type variables that a type may mention
-data TyScope = TyScope{ tsCons :: [(Name,Int)], tsVars :: [TVar] }
+-- the named types (with their arity), the type variables that a type may mention, and the
+-- pool of context types
+data TyScope = TyScope{ tsCons :: [(Name,Int)], tsVars :: [TVar], tsCtxs :: [(AType,AType)] }
 
 scopeOf :: GEnv -> [TVar] -> TyScope
-scopeOf env tvs = TyScope [(tdefName d, length (tdefParams d)) | d <- M.elems (geTypes env), isNamed d] tvs
+scopeOf env tvs = TyScope [(tdefName d, length (tdefParams d)) | d <- M.elems (geTypes env), isNamed d] tvs (geCtxs env)
   where
     -- a value datatype is inlined at its uses, an open one has no constructors here
     isNamed d = case tdefBody d of
@@ -76,7 +81,8 @@ genVType sc nullable d
                        ++ [ (2, genProd) | d > 0 ]
                        ++ [ (2, genSum) | d > 0 ]
                        ++ [ (1, genExists) | d > 0 ]
-                       ++ [ (1, genPoly) | d > 0 ])
+                       ++ [ (1, genPoly) | d > 0 ]
+                       ++ [ (1, (\(a,b) -> VCtx MaybeEmpty a b) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
        frequency [(5, return t), (if nullable then 1 else 0, return (VOrNull t))]
   where
     genProd = do n <- choose (1,3)
@@ -112,11 +118,12 @@ genEnv
        let cons0 = zip refNames refArities ++ [(n,0) | n <- absNames]
        -- the constructors of a module have distinct names: three for each datatype
        cpool <- chunks <$> distinctStems (3 * (nRef + nVal)) labelStems
-       refs <- forM (zip3 refNames refArities cpool) $ \(n,k,cs) -> genRefType (TyScope cons0 [0 .. k-1]) n k cs
-       vals <- mapM (\(n,cs) -> genValueType (TyScope cons0 []) n cs) (zip valNames (drop nRef cpool))
+       refs <- forM (zip3 refNames refArities cpool) $ \(n,k,cs) -> genRefType (TyScope cons0 [0 .. k-1] []) n k cs
+       vals <- mapM (\(n,cs) -> genValueType (TyScope cons0 [] []) n cs) (zip valNames (drop nRef cpool))
        let abstracts = [TypeDef n [] BodyAbstract [] | n <- absNames]
            types = M.fromList [(tdefName d, d) | d <- refs ++ abstracts ++ vals]
-           env0 = GEnv (newModuleName m) types M.empty M.empty []
+       ctxs <- genCtxTypes types (TyScope cons0 [] []) [(tdefName d, length (tdefParams d)) | d <- refs]
+       let env0 = GEnv (newModuleName m) types M.empty M.empty [] ctxs
        nFun <- choose (1,5)
        nGlob <- choose (0,2)
        nExt <- choose (0,2)
@@ -187,13 +194,14 @@ genFunSig env
   = do k <- frequency [(4, return 0), (2, return 1), (1, return 2)]
        let sc = scopeOf env [0 .. k-1]
        n <- choose (0,3)
-       ps <- replicateM n ((,) <$> frequency [(8, return Owned), (2, return Borrowed), (1, return Unique)] <*> genVType sc True 2)
-       q <- frequency [(6, return Owned), (1, return Unique)]
+       ps <- replicateM n ((,) <$> frequency [(4, return Owned), (1, return Borrowed)] <*> genVType sc True 2)
        r <- genVType sc True 2
        fip <- frequency [ (6, return (NoFip False)), (1, return (NoFip True))
                         , (1, Fip <$> genAlloc), (1, Fbip <$> genAlloc <*> arbitrary) ]
-       return (SigFun [0 .. k-1] ps q r fip)
+       return (SigFun [0 .. k-1] ps Owned r fip)
   where
+    -- no unique parameters or results: the input check does not check them (only `Owned` and
+    -- `Borrowed` signatures are supported in input programs)
     genAlloc = frequency [(3, return (AllocAtMost 0)), (1, AllocAtMost <$> choose (1,3)), (1, return AllocFinitely)]
 
 genValSig :: GEnv -> Gen Sig
@@ -213,3 +221,32 @@ genExtern m sig
        return (Extern fmt (zip (map newName xs) (init ks)) (last ks))
   where
     ktype = oneof [return KBox, return KFun, KCon . newQualified m <$> genStem stems]
+
+-- The pool of context types `ctx⟨A,B⟩`: for some closed types A (instances of the reference
+-- datatypes and others), B is A itself (the empty context) or the type of a field that the
+-- hole of a context of A can be in.
+genCtxTypes :: TypeDefs -> TyScope -> [(Name,Int)] -> Gen [(AType,AType)]
+genCtxTypes types sc refs
+  = do insts <- forM refs $ \(n,k) -> ACon n <$> replicateM k (genAType sc 1)
+       others <- replicateM 2 (genAType sc 2)
+       let pairs = concat [(a,a) : [(a,b) | b <- holeTypes types 3 a] | a <- insts ++ others]
+       k <- choose (0,4)
+       take k <$> shuffle pairs
+
+-- The types B of the fields in which a one-hole value of type A* can have its hole, through at
+-- most d pointers (`Query.isCtxValue`): fields of boxes, through sums, datatypes and products.
+holeTypes :: TypeDefs -> Int -> AType -> [AType]
+holeTypes types d a
+  | d <= 0 = []
+  | otherwise
+  = case a of
+      ABox v -> fields v
+      ASum ts -> nubAlpha (concatMap (holeTypes types d . snd) ts)
+      ACon _ _ | Right b <- dataBody (Env types M.empty M.empty) a -> holeTypes types d b
+      _ -> []
+  where
+    fields v = case v of
+                 VPtr b -> nubAlpha (b : holeTypes types (d-1) b)
+                 VProd fs -> nubAlpha (concatMap (fields . snd) fs)
+                 _ -> []
+    nubAlpha = foldr (\x xs -> if any (alphaEq x) xs then xs else x : xs) []

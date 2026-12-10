@@ -183,6 +183,7 @@ genE ctx n t
             , (if unique then 0 else 2, genGen ctx (n-1) t)
             , (1, Just . Exceptional <$> genE (noJoins ctx) (n-1) t)
             , (1, genLetGlob ctx (n-1) t)
+            , (3, genCtxOp ctx n2 t)
             , (1, Just <$> unreachable ctx t) ]
 
 unreachable :: Ctx -> VType -> G VExpr
@@ -194,15 +195,21 @@ unreachable _ t
 genBinderType :: Ctx -> VType -> G VType
 genBinderType ctx t
   = g (frequency ([ (4, genVType (scope ctx) True 1), (1, return t) ]
-                  ++ [ (3, elements vs) | let vs = [v | Bound _ (V v) _ <- cVars ctx], not (null vs) ]))
+                  ++ [ (3, elements vs) | let vs = [v | Bound _ (V v) _ <- cVars ctx], not (null vs) ]
+                  ++ [ (1, uncurry (VCtx MaybeEmpty) <$> elements cs) | let cs = geCtxs (cEnv ctx), not (null cs) ]))
 
 genLet :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
 genLet ctx n1 n2 t
   = do u <- genBinderType ctx t
-       unique <- g (frequency [(1, return True), (5, return False)])
+       unique <- g (frequency [(1, return True), (if isCtx u then 1 else 5, return False)])
        e1 <- genE (nested ctx){ cUnique = unique } n1 u
        x <- freshRoot
        Just . Let x u e1 <$> genE (bindAt unique x u ctx) n2 t
+
+isCtx :: VType -> Bool
+isCtx t = case t of
+            VCtx{} -> True
+            _ -> False
 
 -- a let binder, unique if its expression has a unique result
 bindAt :: Bool -> Path -> VType -> Ctx -> Ctx
@@ -270,6 +277,28 @@ genGen ctx n t
                                  let a' = inst tvs (map AVar tvs') a
                                  Just . Gen tvs' <$> genE (nested ctx){ cTVars = tvs' ++ cTVars ctx } n (VPtr a')
       _ -> return Nothing
+
+-- Operations on the contexts in scope: plugging the hole of a unique one (whose result is
+-- owned), appending a context to a unique one, and copying one. The first operand is a
+-- variable, as `Annotate` cannot restore the omitted annotation of a context value there.
+genCtxOp :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genCtxOp ctx n t
+  = tryOptions [(2, plug), (2, append), (1, copy)]
+  where
+    types = geTypes (cEnv ctx)
+    plug = takeUnique ctx isCtx >>= \mx -> case mx of
+             Just (x, VCtx _ a b) -> do mv <- genVal ctx (argFuel n) (VPtr b)
+                                        traverse (bindResult ctx n t False (VPtr a) . Plug (Var x)) mv
+             _ -> return Nothing
+    append = takeUnique ctx isCtx >>= \mx -> case mx of
+               Just (x, VCtx _ a b) -> do c <- g (elements (b : holeTypes types 3 b))
+                                          md <- genValAt Unique ctx (argFuel n) (VCtx MaybeEmpty b c)
+                                          traverse (bindResult ctx n t True (VCtx MaybeEmpty a c) . Append (Var x)) md
+               _ -> return Nothing
+    copy = case [(x,u) | Bound x (V u@VCtx{}) _ <- cVars ctx] of
+             [] -> return Nothing
+             xs -> do (x,u) <- g (elements xs)
+                      Just <$> bindResult ctx n t True u (CtxCopy (Var x))
 
 genLetGlob :: Ctx -> Int -> VType -> G (Maybe VExpr)
 genLetGlob ctx n t
@@ -475,6 +504,7 @@ genValAt m ctx n t
           VExists bs b -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
                                   fmap (Pack t tys) <$> genValAt m ctx (n-1) (inst bs tys b)) | deeper]
           VOrNull b -> [(1, return (Just (Null b))), (2, fmap Some <$> genValAt m ctx n b)]
+          VCtx f a b -> [(2, genContext ctx n f a b)]
           _ -> []
     -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
     annot a v = case v of
@@ -486,15 +516,49 @@ genValAt m ctx n t
                 AUnit -> True
                 _ -> False
 
+-- A fresh context `ctx K` of type `ctx⟨A,B⟩`, empty only if it may be (`Query.isCtxValue`).
+genContext :: Ctx -> Int -> Fill -> AType -> AType -> G (Maybe VVal)
+genContext ctx n f a b
+  = tryOptions ([(1, return (Just (Context b Hole))) | f == MaybeEmpty, alphaEq a b]
+                ++ [(3, fmap (Context b) <$> path n a)])
+  where
+    types = geTypes (cEnv ctx)
+    has a' = any (alphaEq b) (holeTypes types 3 a')
+    -- `ptr C`: a block of type A' whose fields lead to the hole
+    path k a' = if has a' then fmap (Ptr a') <$> block k a' else return Nothing
+    block k a'
+      = case a' of
+          ABox v -> fmap Box <$> field k v
+          ASum ts -> tryOptions [(1, fmap (InjA i a') <$> block k ti) | (i,ti) <- ts, has ti]
+          ACon _ _ | Right body <- dataBody (lidarEnv (cEnv ctx)) a' -> fmap (Roll a') <$> block k body
+          _ -> return Nothing
+    field k v
+      = case v of
+          VPtr a' -> tryOptions ([(3, return (Just Hole)) | alphaEq a' b] ++ [(1, path (k-1) a') | k > 0])
+          VProd fs -> do let here = [i | (i,(_,t)) <- zip [0..] fs, holed t]
+                         if null here then return Nothing else
+                           do i <- g (elements here)
+                              allJust [if j == i then field k t else genVal ctx (argFuel k) t | (j,(_,t)) <- zip [0 :: Int ..] fs]
+                                >>= return . fmap Tuple
+          _ -> return Nothing
+    holed t = case t of
+                VPtr a' -> alphaEq a' b || has a'
+                VProd fs -> any (holed . snd) fs
+                _ -> False
+
 -- a unique variable of a type, which is then used up
 useUnique :: Ctx -> VType -> G (Maybe VVal)
-useUnique ctx t
+useUnique ctx t = fmap (Var . fst) <$> takeUnique ctx (alphaEq t)
+
+-- a unique variable whose type satisfies a predicate, which is then used up
+takeUnique :: Ctx -> (VType -> Bool) -> G (Maybe (Path,VType))
+takeUnique ctx p
   = do used <- gets gsConsumed
-       case [x | (x,u) <- cUniques ctx, alphaEq t u, not (S.member x used)] of
+       case [(x,u) | (x,u) <- cUniques ctx, p u, not (S.member x used)] of
          [] -> return Nothing
-         xs -> do x <- g (elements xs)
+         xs -> do (x,u) <- g (elements xs)
                   modify (\st -> st{ gsConsumed = S.insert x (gsConsumed st) })
-                  return (Just (Var x))
+                  return (Just (x,u))
 
 genAVal :: Ctx -> Int -> AType -> G (Maybe AVal)
 genAVal ctx n a
