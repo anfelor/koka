@@ -21,7 +21,8 @@
   - `lower`: a program that `checkTypes` accepts lowers without errors;
   - `mutate`: so does a mutant of a generated program that `checkTypes` accepts (`Mutate`).
 
-  QuickCheck shrinks a counterexample with `Shrink`, possibly to one that fails differently.
+  QuickCheck shrinks a counterexample with `Shrink`, possibly to one that fails differently;
+  `--no-shrink` reports it as generated (shrinking a timeout takes 10 s per step).
   `--sample` prints N generated programs instead, `--check FILE` checks and lowers a
   printed program (a counterexample, say), and `--shrink FILE` shrinks a printed program
   while its lowering fails in the same pass with the same error.
@@ -52,13 +53,13 @@ import Gen.Expr( genProgram )
 import Shrink( shrinkProgram, shrinkWhile )
 import Mutate( mutate )
 
-data Args' = Args'{ aCount :: Int, aSeed :: Maybe Int, aSize :: Int, aProps :: [String], aFiles :: [FilePath], aShrinks :: [FilePath] }
+data Args' = Args'{ aCount :: Int, aSeed :: Maybe Int, aSize :: Int, aProps :: [String], aFiles :: [FilePath], aShrinks :: [FilePath], aNoShrink :: Bool }
 
 usage :: String
-usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower|mutate]... [--sample] [--check FILE]... [--shrink FILE]..."
+usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower|mutate]... [--sample] [--check FILE]... [--shrink FILE]... [--no-shrink]"
 
 parseArgs :: [String] -> Either String Args'
-parseArgs = go (Args' 1000 Nothing 30 [] [] [])
+parseArgs = go (Args' 1000 Nothing 30 [] [] [] False)
   where
     go a args
       = case args of
@@ -69,6 +70,7 @@ parseArgs = go (Args' 1000 Nothing 30 [] [] [])
           ("--property" : p : rest) | p `elem` allProps -> go a{ aProps = p : aProps a } rest
           ("--check" : f : rest) -> go a{ aFiles = aFiles a ++ [f] } rest
           ("--shrink" : f : rest) -> go a{ aShrinks = aShrinks a ++ [f] } rest
+          ("--no-shrink" : rest) -> go a{ aNoShrink = True } rest
           ("--sample" : rest) -> go a{ aProps = "sample" : aProps a } rest
           _ -> Left usage
     allProps = ["gen", "roundtrip", "roundtrip-lowered", "lower", "mutate"]
@@ -93,7 +95,7 @@ run a p
   = do putStrLn ("--- " ++ p)
        let qargs = stdArgs{ maxSuccess = aCount a, maxSize = aSize a, maxDiscardRatio = 20, chatty = True
                           , replay = fmap (\s -> (mkQCGen s, 0)) (aSeed a) }
-       r <- quickCheckWithResult qargs (property' p)
+       r <- quickCheckWithResult qargs ((if aNoShrink a then noShrinking else id) (property' p))
        return (isSuccess r)
   where
     property' name
