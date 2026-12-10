@@ -167,8 +167,13 @@ instance Arbitrary Prog where
 options :: Options
 options = Options{ optReuse = True, optClosed = True, optPeephole = True
                  , optLazies = Lazies M.empty S.empty M.empty, optCheckBetween = True
-                 , optFoldable = const False, optExtractable = const False
+                 , optFoldable = chosen 2, optExtractable = chosen 3
                  , optAssumeUnreachable = True }
+  where
+    -- every k-th function by the characters of its stem: a subset that varies between
+    -- programs, but follows from the program, so that `--check` and `--shrink` reproduce it
+    -- (all generated functions are pure, as there are no tokens)
+    chosen k f = sum (map fromEnum (nameStem f)) `mod` k == (0 :: Int)
 
 -- `checkTypes` accepts a program, and its type variables are in scope: `checkTypes` does not
 -- check this, as elaboration and the generator never break it, but shrinking can.
