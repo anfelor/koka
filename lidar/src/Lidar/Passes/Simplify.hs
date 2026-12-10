@@ -70,7 +70,7 @@ import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM )
 import Lidar.Query( Gamma )
@@ -80,7 +80,7 @@ simplifyProgram prog = perBody (simplifyDef (envOf prog)) prog
 
 simplifyDef :: Env -> Def -> Either String VExpr
 simplifyDef env def
-  = do copied <- evalM (restsE env (defGamma def) (copyE (defScope def) (const Nothing) inlined)) () ()
+  = do copied <- evalM (restsE env (defGamma def) (copyE M.empty (defScope def) (const Nothing) inlined)) () ()
        return (nonNullE (fst (knownE M.empty (freshE copied))))
   where
     inlined = evalState (inlineE (cutE (defResult def) (defBody def))) (freshFor def)
@@ -154,15 +154,22 @@ selected known expr
                          Just (Tuple ws) | i < length ws -> M.insert x (ws !! i) vals
                          _ -> vals
 
-copyE :: SubstExpr
-copyE scope sub expr
+-- Record each unpack's witnesses under its rewritten payload path. When copies
+-- expose a repeated unpack, its body needs both the payload and the witnesses.
+copyE :: M.Map Path [TVar] -> SubstExpr
+copyE packs scope sub expr
   = case expr of
       Let x _ (Ret (Var y)) e
+        -> copyE packs scope (bindSub [(x,substName sub y)] sub) e
+      Unpack (Var y) tvs x e
         -> let y' = substName sub y
-               alias p | p `within` x = project (Var y') (stepsFrom x p)
-                       | otherwise = sub p
-           in copyE scope alias e
-      _ -> inlineApply (substStep copyE scope sub expr)
+               x' = child y' SPack
+               sub' = bindSub [(x,x')] sub
+           in case M.lookup x' packs of
+                Just ws | S.member x' scope
+                  -> copyE packs scope sub' (substTypesE (M.fromList (zip tvs (map AVar ws))) e)
+                _ -> Unpack (Var y') tvs x' (copyE (M.insert x' tvs packs) (S.insert x' scope) sub' e)
+      _ -> inlineApply (substStep (copyE packs) scope sub expr)
 
 -- Copy propagation exposes let-bound adapters that elaboration cannot fuse.
 -- Inline only an immediate, single call, including one whose result is let-bound, and not a
