@@ -29,6 +29,19 @@
   As in Koka's Parc, a descendant that is under a pointer in the contents is duplicated in the
   unique branch as well, and the box on the way to it is dropped, which is specialized in turn: the
   unique branch of a nested pattern reuses the inner block too.
+
+  A `let r = drop-reuse z in e` is specialized in the same way, except that the join point takes
+  the block as a credit, which the shared branch leaves empty:
+
+    join j(r : ◇n[tag(z); z.contents : V]) = e
+    if-unique z then (let @ r' = z in drop ..; jump j(r'))
+    else (dup x₁; ..; dup xₙ; drop z; jump j(no-reuse n))
+
+  Without such dups, it becomes its definition:
+
+    let r = drop-reuse z in e  ≜  let box z.contents = z in
+                                  let r = (if-unique z then (let @ r' = z in discard z.contents; ret r')
+                                           else (drop z; ret no-reuse n)) in e
 -}
 module Lidar.Passes.DropSpec( dropSpecProgram ) where
 
@@ -40,7 +53,7 @@ import Lidar.Build( compose )
 import Lidar.Traversal( child, fieldsAt, stepsFrom, within )
 import Lidar.Passes.Common( trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, M, ask, evalM, liftE, local, state )
-import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma )
+import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
 
 type D a = M (Env,Gamma) NameSupply a
 
@@ -60,23 +73,27 @@ dsE :: VExpr -> D VExpr
 dsE expr
   = do (_,g) <- ask
        case transferOf g expr of
-         Just (others,inside,z,s,e) | Just ways <- mapM (wayTo (child z SContents) inside) inside
-           -> compose (map (Dup 1) others) <$> specialize (zip inside ways) z s e
-         _ -> typedChildren dsE expr
+         Just (others,inside,z,s,ru,e) | Just ways <- mapM (wayTo (child z SContents) inside) inside
+           -> compose (map (Dup 1) others) <$> specialize (zip inside ways) z s ru e
+         _ -> case expr of
+                DropRu z r e -> dropReuse z r e
+                _ -> typedChildren dsE expr
 
 -- The dups of descendants of the contents of a box `z` (among other dups) that Perceus makes
--- before it drops `z`, a heap block, with the type of the contents.
-transferOf :: Gamma -> VExpr -> Maybe ([Path],[Path],Path,VType,VExpr)
+-- before it drops `z`, a heap block, with the type of the contents. Instead of the drop, `Reuse`
+-- may have bound its block to a credit `r` with `let r = drop-reuse z`.
+transferOf :: Gamma -> VExpr -> Maybe ([Path],[Path],Path,VType,Maybe Path,VExpr)
 transferOf g expr
-  = do (xs,z,e) <- dupsThenDrop expr
+  = do (xs,z,ru,e) <- dupsThenDrop expr
        let (inside,others) = partition (`within` child z SContents) xs
        guard (not (null inside))
        s <- either (const Nothing) Just (inferAVar g z >>= boxContents)
        _ <- either (const Nothing) Just (reuseSize s)
-       return (others,inside,z,s,e)
+       return (others,inside,z,s,ru,e)
   where
-    dupsThenDrop (Dup 1 x e) = (\(xs,z,r) -> (x:xs,z,r)) <$> dupsThenDrop e
-    dupsThenDrop (Drop z e) = Just ([],z,e)
+    dupsThenDrop (Dup 1 x e) = (\(xs,z,ru,r) -> (x:xs,z,ru,r)) <$> dupsThenDrop e
+    dupsThenDrop (Drop z e) = Just ([],z,Nothing,e)
+    dupsThenDrop (DropRu z r e) = Just ([],z,Just r,e)
     dupsThenDrop _ = Nothing
 
 -- How the unique branch takes a duplicated descendant of the contents
@@ -97,9 +114,10 @@ wayTo p xs x
                                  _ -> Nothing
 
 -- In the unique branch, a descendant under a pointer is duplicated, and its box is dropped after
--- the dups of its descendants (so that the drop is specialized as well).
-specialize :: [(Path,Way)] -> Path -> VType -> VExpr -> D VExpr
-specialize ways z s e
+-- the dups of its descendants (so that the drop is specialized as well). The unique branch frees
+-- the block, or passes it to the join point for a `drop-reuse` binder `ru`.
+specialize :: [(Path,Way)] -> Path -> VType -> Maybe Path -> VExpr -> D VExpr
+specialize ways z s ru e
   = do (_,g) <- ask
        j <- state (freshNameFrom "dsj")
        let p = child z SContents
@@ -108,13 +126,31 @@ specialize ways z s e
            unders = [(q,b) | (_,Under q b) <- ways]
            covered = [Dup 1 x | (x,Covered) <- ways]
            dups b = [Dup 1 x | (x,Under _ b') <- ways, b' == b]
+       (ps,give,giveNone) <- case ru of
+                               Nothing -> return ([],Free r (Jump j [] []),Jump j [] [])
+                               Just x -> do t@(VReuse _ n desc) <- liftE (dropRuCredit g z)
+                                            return ([(x,Owned,t)],Jump j [] [Var r],Jump j [] [NoReuse n desc])
        g' <- liftE (unboxRuGamma g z)
        taken <- withGamma g' (dropExcept (moved ++ nub (map fst unders)) p s
-                  (compose covered (compose [compose (dups b) . Drop b | b <- nub (map snd unders)] (Free r (Jump j [] [])))))
+                  (compose covered (compose [compose (dups b) . Drop b | b <- nub (map snd unders)] give)))
        unique <- dsE (UnboxRu z taken)
-       let shared = compose (map (Dup 1 . fst) ways) (Drop z (Jump j [] []))
-       body <- dsE e
-       return (Join j [] [] body (IsUnique z unique shared))
+       let shared = compose (map (Dup 1 . fst) ways) (Drop z giveNone)
+       body <- bind [(x,V t) | (x,_,t) <- ps] (dsE e)
+       return (Join j [] ps body (IsUnique z unique shared))
+
+-- `let r = drop-reuse z in e` without a transfer to specialize: its definition, where the
+-- unique branch drops the contents.
+dropReuse :: Path -> Path -> VExpr -> D VExpr
+dropReuse z r e
+  = do (env,g) <- ask
+       t@(VReuse _ n desc) <- liftE (dropRuCredit g z)
+       s <- liftE (inferAVar g z >>= boxContents)
+       let y = child z SContents
+           -- the contents are read once
+           readY = if M.member y g then id else Unbox z y
+       discard <- dropValue (trivialTy env) (fresh "d") (scopeOf (M.keys g)) y (V s) (Ret (Var (child z SCredit)))
+       body <- bind [(r,V t)] (dsE e)
+       return (readY (Let r t (IsUnique z (UnboxRu z discard) (Drop z (Ret (NoReuse n desc)))) body))
 
 -- Drop `v : t` except for its descendants `xs`, which the unique branch passes on.
 dropExcept :: [Path] -> Path -> VType -> VExpr -> D VExpr

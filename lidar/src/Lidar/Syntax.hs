@@ -928,11 +928,7 @@ data VExpr
   -- (after dropping the rest of its contents), and an empty credit otherwise. Like the binder
   -- of `[copy-ru]`, r is a new root. The description names `x.contents`, which need not be in
   -- scope. Contents duplicated before the form stay owned after it, as with `[drop]`. Only
-  -- `Reuse` makes it and `DropSpec` expands it, so code generation never sees it:
-  --
-  --   let r = drop-reuse x in e  ≜  let box x.contents = x in
-  --                                 let r = (if-unique x then (let @ r' = x in discard x.contents; ret r')
-  --                                          else (drop x; ret no-reuse n)) in e
+  -- `Reuse` makes it and `DropSpec` expands it (see its header), so code generation never sees it.
   | DropRu Path Path VExpr
 
   --       Γ ⊢ e : W

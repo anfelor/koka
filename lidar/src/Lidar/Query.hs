@@ -10,7 +10,7 @@
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
 module Lidar.Query( Gamma, noJoins, bindAll, checkE, inferE, inferA, inferV, globType, signature
-                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma
+                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, dropRuCredit, allocRuGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
 
@@ -366,9 +366,15 @@ copyRuGamma g z r
 -- that its children that were duplicated before keep their types (`CheckLinear` consumes x).
 dropRuGamma :: Gamma -> Path -> Path -> Q Gamma
 dropRuGamma g x r
+  = do t <- dropRuCredit g x
+       return (M.insert r (V t) g)
+
+-- The type of the credit that `drop-reuse x` binds.
+dropRuCredit :: Gamma -> Path -> Q VType
+dropRuCredit g x
   = do s <- inferAVar g x >>= boxContents
        n <- reuseSize s
-       return (M.insert r (V (VReuse MaybeEmpty n (Just (Contents (Just (boxTag x)) (Just (Var (child x SContents))) s)))) g)
+       return (VReuse MaybeEmpty n (Just (Contents (Just (boxTag x)) (Just (Var (child x SContents))) s)))
 
 -- The context of the body of `[alloc-ru]`: the binder is a credit with the tag of `z` and unknown
 -- contents, a new root.
