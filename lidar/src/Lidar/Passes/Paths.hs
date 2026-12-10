@@ -34,21 +34,43 @@ import Control.Monad.State
 import Control.Monad( when )
 import Data.Maybe( listToMaybe )
 import Data.Functor.Const( Const(..) )
+import Lidar.Types( Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( child, descendA, descendB, descendV, pathOf, scrutVar )
-import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType )
+import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
 -- name an inner binder shadows)
-data Ren = Ren{ renNames :: M.Map Path Path, renScope :: S.Set Path }
+data Ren = Ren{ renNames :: M.Map Path Path, renScope :: S.Set Path
+              , renPacks :: M.Map Path [TVar]  -- witnesses of each unpack in scope
+              , renTypes :: Sub, renTypeScope :: S.Set TVar }
 
 -- bind variables to new names
 bindRen :: [(Path,Path)] -> Ren -> Ren
-bindRen bs (Ren names scope) = Ren (M.union (M.fromList bs) names) (S.union (S.fromList (map snd bs)) scope)
+bindRen bs ren = ren{ renNames = M.union (M.fromList bs) (renNames ren)
+                    , renScope = S.union (S.fromList (map snd bs)) (renScope ren) }
 
-noRen :: Ren
-noRen = Ren M.empty S.empty
+noRen :: [TVar] -> Ren
+noRen tvs = Ren M.empty S.empty M.empty M.empty (S.fromList tvs)
+
+-- Keep enclosing witnesses available under shadowing binders. Types in annotations
+-- have their own binders, which `subst` already handles capture-avoidantly.
+bindTypes :: Ren -> [TVar] -> ([TVar],Ren)
+bindTypes ren tvs = (xs, (aliasTypes ren tvs xs){ renTypeScope = S.union scope (S.fromList xs) })
+  where
+    scope = renTypeScope ren
+    fresh = filter (`S.notMember` S.union scope (S.fromList tvs)) [0..]
+    clashes = M.fromList (zip (filter (`S.member` scope) tvs) fresh)
+    xs = [M.findWithDefault v v clashes | v <- tvs]
+
+aliasTypes :: Ren -> [TVar] -> [TVar] -> Ren
+aliasTypes ren tvs xs = ren{ renTypes = M.union aliases (foldr M.delete (renTypes ren) tvs) }
+  where aliases = M.fromList [(v,AVar x) | (v,x) <- zip tvs xs, v /= x]
+
+renameType :: Types t => Ren -> t -> t
+renameType ren t | M.null (renTypes ren) = t
+                 | otherwise = subst (renTypes ren) t
 
 -- `rsUsed`: the root names bound so far; `rsBound`: each binder with its new name, newest first;
 -- `rsRests`: the alternatives of the `[case-a]` that last bound each default binder
@@ -74,12 +96,13 @@ renDef global def
   = case def of
       DefFun{ defArgs = args, defRes = res, defBody = body }
         -> do xs <- mapM (\(x,_,_) -> bindRoot x) args
-              let ren = bindRen (zip [x | (x,_,_) <- args] xs) noRen
+              let ren = bindRen (zip [x | (x,_,_) <- args] xs) initial
                   sub = described global ren
               body' <- renE global ren body
               return def{ defArgs = [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip xs args], defRes = replaceVType sub res, defBody = body' }
       DefVal x tvs ini t body
-        -> DefVal x tvs ini (replaceVType (described global noRen) t) <$> renE global noRen body
+        -> DefVal x tvs ini (replaceVType (described global initial) t) <$> renE global initial body
+  where initial = noRen (defParams def)
 
 -- the substitution for descriptions: the variables in scope, and the others by their binders
 described :: Global -> Ren -> M.Map Path VVal
@@ -111,13 +134,34 @@ renE :: Global -> Ren -> VExpr -> R VExpr
 renE global ren expr
   = do rests <- gets rsRests
        case (expr, known rests) of
+         (Unpack v tvs x e, _) ->
+           do v' <- renV global ren v
+              x' <- bind (x,[SPack])
+              let inner = bindRen [(x,x')] ren
+              case M.lookup x' (renPacks ren) of
+                Just ws -> renE global (aliasTypes inner tvs ws) e
+                Nothing -> do let (ws,inner') = bindTypes inner tvs
+                              Unpack v' ws x' <$> renE global (inner'{ renPacks = M.insert x' ws (renPacks ren) }) e
+         (Gen tvs e, _) -> let (ws,inner) = bindTypes ren tvs
+                           in Gen ws <$> renE global inner e
+         (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
+                                      Join j ws qs b' <$> renE global ren e
+         (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
          (LetCast (Var z) b x e, _) -> do x' <- record x (child (lastCast (look ren z)) SCast)
-                                          LetCast (Var (lastCast (look ren z))) (replaceAType sub b) x'
+                                          LetCast (Var (lastCast (look ren z))) (tyA b) x'
                                             <$> renE global (bindRen [(x,x')] ren) e
          (_, Just (bs,e)) -> do mapM_ (uncurry record) bs
                                 renE global (bindRen bs ren) e
          _ -> descendB (pure . look ren) (renV global ren) alt annotated
   where
+    renJoin (JoinDef j tvs ps b) = do
+      let (ws,inner) = bindTypes ren tvs
+      xs <- mapM (\(x,_,_) -> bindRoot x) ps
+      let inner' = bindRen (zip [x | (x,_,_) <- ps] xs) inner
+          qs = [(y,m,replaceVType sub (renameType inner t)) | (y,(_,m,t)) <- zip xs ps]
+      JoinDef j ws qs <$> renE global inner' b
+    tyV = replaceVType sub . renameType ren
+    tyA = replaceAType sub . renameType ren
     inScope = renScope ren
     -- a cast of `z` while `z.cast` is in scope (at another type, perhaps) casts that cast
     lastCast z = if child z SCast `S.member` inScope then lastCast (child z SCast) else z
@@ -142,17 +186,14 @@ renE global ren expr
                                  record x x'
                    Nothing -> bindRoot x
     annotated = case expr of
-      Let x t e1 e2 -> Let x (replaceVType sub t) e1 e2
-      LetGlob x g ts e -> LetGlob x g (map (replaceAType sub) ts) e
-      CastEv u t e -> CastEv (replaceVType sub u) (replaceVType sub t) e
-      Unreachable msg t -> Unreachable msg (replaceVType sub t)
-      Call f ts vs -> Call f (map (replaceAType sub) ts) vs
-      Join j tvs ps e1 e2 -> Join j tvs (params ps) e1 e2
-      JoinRec t ds e -> JoinRec (replaceVType sub t) [d{ joinParams = params (joinParams d) } | d <- ds] e
-      Jump j ts vs -> Jump j (map (replaceAType sub) ts) vs
-      LetCast v b x e -> LetCast v (replaceAType sub b) x e   -- of a value that is not a variable
+      Let x t e1 e2 -> Let x (tyV t) e1 e2
+      LetGlob x g ts e -> LetGlob x g (map tyA ts) e
+      CastEv u t e -> CastEv (tyV u) (tyV t) e
+      Unreachable msg t -> Unreachable msg (tyV t)
+      Call f ts vs -> Call f (map tyA ts) vs
+      Jump j ts vs -> Jump j (map tyA ts) vs
+      LetCast v b x e -> LetCast v (tyA b) x e   -- of a value that is not a variable
       _ -> expr
-    params ps = [(x,m,replaceVType sub t) | (x,m,t) <- ps]
 
 renV :: Global -> Ren -> VVal -> R VVal
 renV global ren val
@@ -163,23 +204,26 @@ renV global ren val
       Pack t ts v -> Pack (tyV t) (map tyA ts) <$> renV global ren v
       TyApp v ts -> (`TyApp` map tyA ts) <$> renV global ren v
       Context b v -> Context (tyA b) <$> renV global ren v
-      NoReuse n p -> pure (NoReuse n (fmap (replaceContents sub) p))
+      Null t -> pure (Null (tyV t))
+      NoReuse n p -> pure (NoReuse n (fmap contents p))
       _ -> descendV (renA global ren) (renV global ren) val
   where
     sub = described global ren
-    tyV = replaceVType sub
-    tyA = replaceAType sub
+    contents (Contents k p t) = replaceContents sub (Contents k (fmap (substTypesV (renTypes ren)) p) (renameType ren t))
+    tyV = replaceVType sub . renameType ren
+    tyA = replaceAType sub . renameType ren
 
 renA :: Global -> Ren -> AVal -> R AVal
 renA global ren val
   = case val of
       Lam ps r e -> do xs <- mapM (\(x,_,_) -> bindRoot x) ps
                        let ren' = bindRen (zip [x | (x,_,_) <- ps] xs) ren
-                           sub = described global ren'
-                       Lam [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip xs ps] (replaceVType sub r) <$> renE global ren' e
+                           tyV = replaceVType (described global ren') . renameType ren
+                       Lam [(x',m,tyV t) | (x',(_,m,t)) <- zip xs ps] (tyV r) <$> renE global ren' e
       InjA i a v -> InjA i (tyA a) <$> renA global ren v
+      InjLazy d a v -> InjLazy d (tyA a) <$> renA global ren v
       Roll a v -> Roll (tyA a) <$> renA global ren v
       OpenCon c ts vs -> OpenCon c (map tyA ts) <$> mapM (renV global ren) vs
       _ -> descendA (pure . look ren) (renA global ren) (renV global ren) val
   where
-    tyA = replaceAType (described global ren)
+    tyA = replaceAType (described global ren) . renameType ren
