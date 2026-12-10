@@ -52,6 +52,27 @@ resultMode env f
 trivialTy :: Env -> Ty -> Bool
 trivialTy env = isTrivialWith (either (const Nothing) Just . dataBody env)
 
+-- A variable holds no references if its type is trivial, or if it is an alias (`keepsPtr`) of
+-- a variable whose type is: a `[let-cast]` of a trivial pointer may have a type that is not.
+trivialVarIn :: Env -> Gamma -> Path -> Bool
+trivialVarIn env g x
+  = any (maybe False (trivialTy env) . (`M.lookup` g)) (x : [p | p <- prefixes x, all keepsPtr (stepsFrom p x)])
+
+-- the steps that keep the pointer of a boxed value (the binder is an alias)
+keepsPtr :: Step -> Bool
+keepsPtr s
+  = case s of
+      SDeref -> True
+      SCast -> True
+      SRoll -> True
+      SInjA _ _ -> True
+      SRest{} -> True
+      SLo{} -> True
+      SHi{} -> True
+      SWhnf -> True
+      SDelay -> True
+      _ -> False
+
 -- values of these types need no reference counting, where `unroll` gives the body of a
 -- named type if it is known (a type with a single constructor without fields, for example)
 isTrivialWith :: (AType -> Maybe AType) -> Ty -> Bool

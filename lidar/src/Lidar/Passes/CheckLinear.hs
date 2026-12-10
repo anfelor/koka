@@ -10,7 +10,8 @@
 {- Linearity checker for programs after Perceus.
 
   Variables of a trivial type (without pointers, also through named types: `trivialTy`) are
-  unrestricted. Every other variable is a path (see `Syntax.Path`) and has the mode of its owner, the longest variable on its path that is a
+  unrestricted, and so are their aliases, such as a `[let-cast]` of one to a type that is not
+  trivial (`trivialVarIn`). Every other variable is a path (see `Syntax.Path`) and has the mode of its owner, the longest variable on its path that is a
   root (or, in the body of a join point, a variable it captures). An owned root holds one
   reference, which must be consumed exactly once on every path; a borrowed root (a borrowed
   parameter, or a binder of a destructuring of a value that is not a variable) holds a
@@ -102,7 +103,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
 import Lidar.Types( checkDupType, prodV )
-import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy )
+import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
 import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 
@@ -468,15 +469,12 @@ modeOf mode x
          (m:_) -> return m
          [] -> fail ("unbound variable " ++ show x)
 
-trivialVar :: Env -> Gamma -> Path -> Bool
-trivialVar env g x = maybe False (trivialTy env) (M.lookup x g)
-
 -- A use of a reference that is not of a trivial type: it consumes `n` references (as unique
 -- if the mode is) and borrows the variable if `b`. A persistent variable needs none, and is
 -- neither duplicated nor used as unique.
 useVar :: Env -> Gamma -> Mode -> Int -> Bool -> Path -> L Use
 useVar env g m n b x
-  | trivialVar env g x = return noUse
+  | trivialVarIn env g x = return noUse
   | otherwise
   = do tr <- get
        if persistent tr x then persistentUse else countedUse
@@ -532,7 +530,7 @@ ownedA env g val
       Lam ps _ e
         -> do unless (all (\(_,m,_) -> m == Owned) ps) (fail ("closure with parameters that are not owned: " ++ show val))
               let caps = S.toList (fvA val)
-              closed ([(x,Owned) | x <- caps, not (trivialVar env g x)] ++ params env ps)
+              closed ([(x,Owned) | x <- caps, not (trivialVarIn env g x)] ++ params env ps)
                      (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) M.empty Owned e)
               uses (map (consume env g) caps)
       UnitA -> return noUse
@@ -633,7 +631,7 @@ checkE env g js q expr
                         -> do let fvs = S.toList (joinCaptures (\k -> maybe S.empty (\(_,cs,_) -> S.fromList (map fst cs)) (M.lookup k js))
                                                                 [x | (x,_,_) <- ps] e1)
                               tr <- get
-                              let xs = [x | x <- fvs, not (trivialVar env g x), not (any (\y -> y /= x && x `within` y) fvs)]
+                              let xs = [x | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                                   -- the captures by their keys: one for each key (a cast `z.cast` is all
                                   -- of `z`, for example), and none below another
                                   covers y x = key tr x `within` key tr y && (key tr x /= key tr y || y < x)
@@ -649,7 +647,7 @@ checkE env g js q expr
       -- captures (those of all bodies) are borrowed: every jump lends them
       JoinRec _ ds e
         -> do let fvs = S.toList (joinRecCaptures ds)
-                  caps = [(x,Borrowed) | x <- fvs, not (trivialVar env g x), not (any (\y -> y /= x && x `within` y) fvs)]
+                  caps = [(x,Borrowed) | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                   group = M.fromList [(j,([m | (_,m,_) <- ps],caps,False)) | JoinDef j _ ps _ <- ds]
               forM_ ds $ \(JoinDef _ _ ps e1) -> closed (params env ps ++ caps) (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) group q e1)
               checkE env g (M.union group js) q e
@@ -762,17 +760,17 @@ destruct env g js q nulls v alts
                          _ -> branches (map snd rs)
                   before scrutinee (return u)
                   where
-                    scrutinee | trivialVar env g z = return noUse
+                    scrutinee | trivialVarIn env g z = return noUse
                               | otherwise = readVar env g z
                     -- The children of a trivial type need no references. A binder of a trivial type
                     -- that is all of `z` (see `key`) makes `z` trivial in its alternative.
                     alt zc bs e
                       = do let ts = [x | (x,t) <- bs, trivialTy env t]
                                fields = [(p,fieldsAt p t) | Just (p,t) <- [destructed g z bs]]
-                           modify (record ([(x,trivialTy env t) | (x,t) <- bs] ++ [(y,trivialTy env (V u)) | (_,fs) <- fields, (y,_,u) <- fs])
+                           modify (record ([(x,trivialVarIn env (bindAll bs g) x) | (x,_) <- bs] ++ [(y,trivialTy env (V u)) | (_,fs) <- fields, (y,_,u) <- fs])
                                           [(p,[y | (y,_,_) <- fs]) | (p,fs@(_:_)) <- fields])
                            tr <- get
-                           let whole = not (trivialVar env g z) && (any ((== zc) . key tr) ts || (nulls && null bs))
+                           let whole = not (trivialVarIn env g z) && (any ((== zc) . key tr) ts || (nulls && null bs))
                                check = checkE env (bindAll bs g) js q e
                            u <- if whole then local (\ctx -> ctx{ trivialScruts = zc : trivialScruts ctx }) check else check
                            tr' <- get

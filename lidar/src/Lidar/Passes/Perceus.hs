@@ -16,9 +16,10 @@
 
   At each point, the topmost variables that are still used hold the references (`held`), and
   the variables below them (the paths that pass through them: see `Syntax.Path`) are borrowed
-  from them. Borrowed parameters and variables of a trivial type hold no references. Nor do
-  the persistent variables of `[let-glob]` (its binder, and the variables below it with the
-  same blocks), whose owned uses need no duplication; the contents of their boxes are borrowed.
+  from them. Borrowed parameters and variables of a trivial type (or aliases of one, see
+  `trivialVarIn`) hold no references. Nor do the persistent variables of `[let-glob]` (its
+  binder, and the variables below it with the same blocks), whose owned uses need no
+  duplication; the contents of their boxes are borrowed.
   So a variable gives up its reference at one of three places:
   - where it is consumed and not used later, its last owned occurrence moves the reference
     (`consume`). The live descendants of a variable that moves are duplicated before, and any
@@ -74,7 +75,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( letGlobs, paramModes, prefixes, trivialTy, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
@@ -196,7 +197,7 @@ persistent :: PEnv -> Path -> Bool
 persistent pe (Path r ss) = S.member r (pePersistent pe) && all sameBlock ss
 
 trivialVar :: PEnv -> Path -> Bool
-trivialVar pe x = maybe False (trivialTy (peEnv pe)) (M.lookup x (peGamma pe))
+trivialVar pe = trivialVarIn (peEnv pe) (peGamma pe)
 
 -- Where the live set is `live`, the topmost ownable variables in it hold the references (see
 -- the top), and the variables below them are borrowed from them.
@@ -217,21 +218,6 @@ aliased :: PEnv -> Path -> Path
 aliased pe x = case aliasPrefixes pe x of
                  (p:_) -> p
                  [] -> x
-
--- the steps that keep the pointer of a boxed value (the binder is an alias)
-keepsPtr :: Step -> Bool
-keepsPtr s
-  = case s of
-      SDeref -> True
-      SCast -> True
-      SRoll -> True
-      SInjA _ _ -> True
-      SRest{} -> True
-      SLo{} -> True
-      SHi{} -> True
-      SWhnf -> True
-      SDelay -> True
-      _ -> False
 
 -- a set without `x` and its descendants (which follow it in `Ord Path`)
 removeWithin :: Path -> VarSet -> VarSet
@@ -541,7 +527,7 @@ dupsOf pe xs = concat <$> mapM one xs
   where
     one x = do t <- tyOfVar pe x
                case t of
-                 _ | trivialTy (peEnv pe) t || persistent pe x -> return []
+                 _ | trivialVar pe x || persistent pe x -> return []
                  V (VCell _ _) -> fail ("duplication of a cell: " ++ show x)
                  _ -> return [x]
 
