@@ -29,6 +29,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( alphaEq, inst, forallA )
 import Lidar.Env( Env(..), dataBody )
+import Lidar.Passes.Common( trivialTy )
 import Gen.Names
 import Gen.Env
 
@@ -39,10 +40,13 @@ data Ctx = Ctx{ cEnv :: GEnv
               , cVars :: [Bound]
               , cTVars :: [TVar]
               , cJoins :: [(Name,[VType])]    -- the join points that a jump may reach (in tail position)
-              , cGlobs :: [Name] }            -- the global values that `let glob` may read
+              , cGlobs :: [Name]              -- the global values that `let glob` may read
+              , cUniques :: [(Path,VType)]    -- the unique variables, used once as unique (`useUnique`)
+              , cUnique :: Bool }             -- whether the result must be unique
 
--- the root stems bound so far in the definition, and a counter for fresh names
-data GS = GS{ gsUsed :: S.Set String, gsNext :: Int }
+-- the root stems bound so far in the definition, a counter for fresh names, and the unique
+-- variables used so far (in any branch: a variable used in one branch is not used in the next)
+data GS = GS{ gsUsed :: S.Set String, gsNext :: Int, gsConsumed :: S.Set Path }
 
 type G = StateT GS Gen
 
@@ -63,6 +67,13 @@ bindL x t ls ctx = ctx{ cVars = Bound x t ls : cVars ctx }
 
 noJoins :: Ctx -> Ctx
 noJoins ctx = ctx{ cJoins = [] }
+
+-- the context of a subexpression that is not in tail position, whose result is owned
+nested :: Ctx -> Ctx
+nested ctx = ctx{ cJoins = [], cUnique = False }
+
+bindUnique :: Path -> VType -> Ctx -> Ctx
+bindUnique x t ctx = ctx{ cUniques = (x,t) : cUniques ctx }
 
 next :: G Int
 next = do st <- get
@@ -117,7 +128,7 @@ genProgramWith env
            sigOf n = geSigs env M.! n
            vals = [n | n <- geDefined env, SigVal{} <- [sigOf n]]
        defs <- forM (geDefined env) $ \n ->
-                 evalStateT (genDef env (takeWhile (/= n) vals) fuel n (sigOf n)) (GS S.empty 0)
+                 evalStateT (genDef env (takeWhile (/= n) vals) fuel n (sigOf n)) (GS S.empty 0 S.empty)
        fhs <- foreignCode
        fes <- foreignCode
        fss <- foreignCode
@@ -131,8 +142,9 @@ genDef env vals fuel n sig
   = case sig of
       SigFun tvs ps q r _
         -> do xs <- mapM (const freshRoot) ps
-              let ctx = foldr (\(x,(_,t)) -> bind x (V t)) (ctx0 tvs [n' | n' <- M.keys (geSigs env), isVal n']) (zip xs ps)
-              body <- genE ctx fuel r
+              let param (x,(m,t)) = if m == Unique then bindUnique x t else bind x (V t)
+                  ctx = foldr param (ctx0 tvs [n' | n' <- M.keys (geSigs env), isVal n']) (zip xs ps)
+              body <- genE ctx{ cUnique = q == Unique } fuel r
               inl <- g (frequency [(4, return InlineAuto), (1, return InlineAlways), (1, return InlineNever)])
               pa <- g (frequency [(4, return allPasses), (1, DefPasses <$> arbitrary <*> arbitrary)])
               return (DefFun n tvs [(x,m,t) | (x,(m,t)) <- zip xs ps] q r body inl pa)
@@ -142,7 +154,7 @@ genDef env vals fuel n sig
               return (DefVal n tvs ini t body)
       SigCon{} -> error "Gen.Expr.genDef: a constructor"
   where
-    ctx0 tvs globs = Ctx env [] tvs [] globs
+    ctx0 tvs globs = Ctx env [] tvs [] globs [] False
     isVal n' = case geSigs env M.! n' of
                  SigVal{} -> True
                  _ -> False
@@ -156,7 +168,8 @@ genE ctx n t
   = do r <- tryOptions (if n <= 0 then leaves else leaves ++ inner)
        maybe (unreachable ctx t) return r
   where
-    leaves = [ (6, fmap Ret <$> genVal ctx (min n 3) t)
+    unique = cUnique ctx
+    leaves = [ (6, fmap Ret <$> genValAt (if unique then Unique else Owned) ctx (min n 3) t)
              , (if null (cJoins ctx) then 0 else 2, genJump ctx n t)
              , (1, genCall ctx 0 t) ]
     n1 = n `div` 3
@@ -167,7 +180,7 @@ genE ctx n t
             , (8, genDestructVar ctx (n-1) t)
             , (2, genDestructVal ctx (n-1) t)
             , (2, genJoin ctx n1 n2 t)
-            , (2, genGen ctx (n-1) t)
+            , (if unique then 0 else 2, genGen ctx (n-1) t)
             , (1, Just . Exceptional <$> genE (noJoins ctx) (n-1) t)
             , (1, genLetGlob ctx (n-1) t)
             , (1, Just <$> unreachable ctx t) ]
@@ -186,30 +199,37 @@ genBinderType ctx t
 genLet :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
 genLet ctx n1 n2 t
   = do u <- genBinderType ctx t
-       e1 <- genE (noJoins ctx) n1 u
+       unique <- g (frequency [(1, return True), (5, return False)])
+       e1 <- genE (nested ctx){ cUnique = unique } n1 u
        x <- freshRoot
-       Just . Let x u e1 <$> genE (bind x (V u) ctx) n2 t
+       Just . Let x u e1 <$> genE (bindAt unique x u ctx) n2 t
 
--- bind the result of e at type u, or return it if u is the result type
-bindResult :: Ctx -> Int -> VType -> VType -> VExpr -> G VExpr
-bindResult ctx n t u e
+-- a let binder, unique if its expression has a unique result
+bindAt :: Bool -> Path -> VType -> Ctx -> Ctx
+bindAt unique x u = if unique then bindUnique x u else bind x (V u)
+
+-- bind the result of e at type u (unique if e has a unique result), or return it if u is the
+-- result type and e has a unique result where one is needed
+bindResult :: Ctx -> Int -> VType -> Bool -> VType -> VExpr -> G VExpr
+bindResult ctx n t unique u e
   = do tail' <- g (frequency [(3, return True), (1, return False)])
-       if tail' && alphaEq t u
+       if tail' && alphaEq t u && (unique || not (cUnique ctx))
          then return e
          else do x <- freshRoot
-                 Let x u e <$> genE (bind x (V u) ctx) n t
+                 Let x u e <$> genE (bindAt unique x u ctx) n t
 
 genCall :: Ctx -> Int -> VType -> G (Maybe VExpr)
 genCall ctx n t
-  = case [(f,tvs,ps,r) | (f,SigFun tvs ps _ r _) <- M.toList (geSigs (cEnv ctx))] of
+  = case [(f,tvs,ps,q,r) | (f,SigFun tvs ps q r _) <- M.toList (geSigs (cEnv ctx))] of
       [] -> return Nothing
-      fs -> do (f,tvs,ps,r) <- g (elements fs)
+      fs -> do (f,tvs,ps,q,r) <- g (elements fs)
                tys <- g (replicateM (length tvs) (genAType (scope ctx) 1))
-               margs <- allJust [genVal ctx (argFuel n) (inst tvs tys p) | (_,p) <- ps]
+               margs <- allJust [genValAt m ctx (argFuel n) (inst tvs tys p) | (m,p) <- ps]
                let u = inst tvs tys r
+                   unique = q == Unique
                case margs of
-                 Just args | n > 0 -> Just <$> bindResult ctx n t u (Call f tys args)
-                           | alphaEq t u -> return (Just (Call f tys args))
+                 Just args | n > 0 -> Just <$> bindResult ctx n t unique u (Call f tys args)
+                           | alphaEq t u && (unique || not (cUnique ctx)) -> return (Just (Call f tys args))
                  _ -> return Nothing
 
 genApp :: Ctx -> Int -> VType -> G (Maybe VExpr)
@@ -219,7 +239,7 @@ genApp ctx n t
       cs -> do (x,ps,r) <- g (elements cs)
                margs <- allJust [genVal ctx (argFuel n) p | (_,p) <- ps]
                case margs of
-                 Just args -> Just <$> bindResult ctx n t r (App x args)
+                 Just args -> Just <$> bindResult ctx n t False r (App x args)
                  Nothing -> return Nothing
 
 genJump :: Ctx -> Int -> VType -> G (Maybe VExpr)
@@ -248,7 +268,7 @@ genGen ctx n t
   = case t of
       VPtr (AForall tvs a) -> do tvs' <- mapM (const freshTVar) tvs
                                  let a' = inst tvs (map AVar tvs') a
-                                 Just . Gen tvs' <$> genE (noJoins ctx){ cTVars = tvs' ++ cTVars ctx } n (VPtr a')
+                                 Just . Gen tvs' <$> genE (nested ctx){ cTVars = tvs' ++ cTVars ctx } n (VPtr a')
       _ -> return Nothing
 
 genLetGlob :: Ctx -> Int -> VType -> G (Maybe VExpr)
@@ -425,10 +445,17 @@ genString :: Gen String
 genString = oneof [elements ["", "abc", "a\"b\\c\n", "\0\1\DEL", "\955\128512", "\1234\&5", "\SOH"], arbitrary]
 
 genVal :: Ctx -> Int -> VType -> G (Maybe VVal)
-genVal ctx n t
-  = tryOptions ((3, var) : structural)
+genVal = genValAt Owned
+
+-- A value at a mode: owned (or borrowed, as variables and generated values of other types are
+-- structural), or unique. A unique value is made of unique variables (`useUnique`), variables
+-- of trivial types, and structural values (`CheckLinear.uniqueV`).
+genValAt :: Mode -> Ctx -> Int -> VType -> G (Maybe VVal)
+genValAt m ctx n t
+  = tryOptions ((3, var) : [(3, useUnique ctx t) | unique] ++ structural)
   where
-    var = case [Var x | Bound x (V u) _ <- cVars ctx, alphaEq t u] of
+    unique = m == Unique
+    var = case [Var x | Bound x (V u) _ <- cVars ctx, alphaEq t u, not unique || trivialTy (lidarEnv (cEnv ctx)) (V u)] of
             [] -> return Nothing
             vs -> Just <$> g (elements vs)
     deeper = n > 0
@@ -436,18 +463,18 @@ genVal ctx n t
       = case t of
           VUnit -> [(1, return (Just UnitV))]
           VRaw r -> [(1, fmap Lit <$> g (genLit r))]
-          VPtr (APrim PInt) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))
-                               ,(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)]))]
-          VPtr (APrim PString) -> [(1, Just . stringLit <$> g genString)]
+          VPtr (APrim PInt) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))]
+                               ++ [(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)])) | not unique]
+          VPtr (APrim PString) -> [(1, Just . stringLit <$> g genString) | not unique]
           VPtr AAny -> [(2, do a <- g (genAType (scope ctx) 1)
-                               mv <- genVal ctx n (VPtr a)
+                               mv <- genValAt m ctx n (VPtr a)
                                return (Up <$> mfilter typed mv))]
-          VPtr a -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | deeper || cheap a]
-          VSum ts -> [(1, tryOptions [(1, fmap (Inj i t) <$> genVal ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
-          VProd fs -> [(1, fmap Tuple <$> allJust [genVal ctx (n-1) ti | (_,ti) <- fs]) | deeper]
+          VPtr a -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | not unique, deeper || cheap a]
+          VSum ts -> [(1, tryOptions [(1, fmap (Inj i t) <$> genValAt m ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
+          VProd fs -> [(1, fmap Tuple <$> allJust [genValAt m ctx (n-1) ti | (_,ti) <- fs]) | deeper]
           VExists bs b -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
-                                  fmap (Pack t tys) <$> genVal ctx (n-1) (inst bs tys b)) | deeper]
-          VOrNull b -> [(1, return (Just (Null b))), (2, fmap Some <$> genVal ctx n b)]
+                                  fmap (Pack t tys) <$> genValAt m ctx (n-1) (inst bs tys b)) | deeper]
+          VOrNull b -> [(1, return (Just (Null b))), (2, fmap Some <$> genValAt m ctx n b)]
           _ -> []
     -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
     annot a v = case v of
@@ -458,6 +485,16 @@ genVal ctx n t
                 AForall _ _ -> True
                 AUnit -> True
                 _ -> False
+
+-- a unique variable of a type, which is then used up
+useUnique :: Ctx -> VType -> G (Maybe VVal)
+useUnique ctx t
+  = do used <- gets gsConsumed
+       case [x | (x,u) <- cUniques ctx, alphaEq t u, not (S.member x used)] of
+         [] -> return Nothing
+         xs -> do x <- g (elements xs)
+                  modify (\st -> st{ gsConsumed = S.insert x (gsConsumed st) })
+                  return (Just (Var x))
 
 genAVal :: Ctx -> Int -> AType -> G (Maybe AVal)
 genAVal ctx n a
@@ -477,6 +514,6 @@ genAVal ctx n a
              [] -> return Nothing
              fs -> Just <$> g (elements fs)
     lam ps r = do xs <- mapM (const freshRoot) ps
-                  let ctx' = foldr (\(x,(_,p)) -> bind x (V p)) (noJoins ctx) (zip xs ps)
+                  let ctx' = foldr (\(x,(_,p)) -> bind x (V p)) (nested ctx) (zip xs ps)
                   e <- genE ctx' (n `div` 2) r
                   return (Just (Lam [(x,m,p) | (x,(m,p)) <- zip xs ps] r e))

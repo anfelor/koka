@@ -187,11 +187,12 @@ genFunSig env
   = do k <- frequency [(4, return 0), (2, return 1), (1, return 2)]
        let sc = scopeOf env [0 .. k-1]
        n <- choose (0,3)
-       ps <- replicateM n ((,) <$> frequency [(4, return Owned), (1, return Borrowed)] <*> genVType sc True 2)
+       ps <- replicateM n ((,) <$> frequency [(8, return Owned), (2, return Borrowed), (1, return Unique)] <*> genVType sc True 2)
+       q <- frequency [(6, return Owned), (1, return Unique)]
        r <- genVType sc True 2
        fip <- frequency [ (6, return (NoFip False)), (1, return (NoFip True))
                         , (1, Fip <$> genAlloc), (1, Fbip <$> genAlloc <*> arbitrary) ]
-       return (SigFun [0 .. k-1] ps Owned r fip)
+       return (SigFun [0 .. k-1] ps q r fip)
   where
     genAlloc = frequency [(3, return (AllocAtMost 0)), (1, AllocAtMost <$> choose (1,3)), (1, return AllocFinitely)]
 
