@@ -12,12 +12,12 @@
 
   The test that makes a credit (Lean's `reset`) leaves it empty in the shared branch. `DropSpec`
   makes the test the scope of a join point, which takes the credit (besides the variables that
-  it passes on) when `Reuse` uses the credit in the join body:
+  it passes on) for a `drop-reuse` from `Reuse`:
 
     join j(ȳ,r : ◇n[k; z.contents : V]) = e
     if-unique z then (..; jump j(v̄,r')) else (..; jump j(w̄,no-reuse n [k; z.contents : V]))
 
-  and `Reuse` binds it by a `let` (`dropReuse`):
+  or, for a `drop-reuse` without such variables, binds it by a `let` (`dropReuse`):
 
     let r : ◇n[k; z.contents : V] = if-unique z then (let @ r' = z in ..; ret r')
                                     else (drop z; ret no-reuse n [k; z.contents : V]) in e

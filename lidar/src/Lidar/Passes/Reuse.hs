@@ -6,11 +6,11 @@
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
 
-{- Drop-guided reuse (after Perceus).
+{- Drop-guided reuse (after Perceus, before drop specialization).
 
-  A drop of a box that is a heap block becomes a drop-reuse: if the box was unique,
-  its fields are dropped and its block is kept as a reuse credit (`dropReuse`). A
-  `free` of a credit (from drop specialization) keeps the credit instead. A box of the same
+  A drop of a box that is a heap block becomes a `let r = drop-reuse z in e`: if the box was
+  unique, its block is kept as a reuse credit `r` (`DropSpec` expands the form). A
+  `free` of a credit (from `Lazy`) keeps the credit instead. A box of the same
   size that is allocated in the continuation of the drop uses that block. A credit
   that is used in some branch of a case is freed in the other branches.
   Credit descriptions follow payload destructuring and credit aliases, allowing
@@ -18,14 +18,8 @@
   Closures get no credits. The body of a join point (which runs at most once) asks
   its jumps for the credits it needs as extra parameters: an allocation that finds
   no credit adds one. A jump passes an available credit of each size, or an empty one.
-  Drop specialization reserves its own block for its join body: if used, the unique branch
-  passes that block and the shared branch passes an empty credit, never an unrelated outer
-  credit. If unused, the block is still freed before the jump.
-  Other credit parameters get a description when their nonempty arguments agree on it.
+  Credit parameters get a description when their nonempty arguments agree on it.
   The body of a recursive join point, like a closure, gets no credits from its jumps.
-  A uniqueness test gives its unique branch priority: its shared branch may use incoming
-  credits only where the unique branch uses them too, and may not ask for more. Otherwise
-  a shared-only fallback could spend an outer credit and free it on the unique path.
   A join body asks for its credits before its jumps are seen, so all of them may pass empty
   ones. Such credits are removed at the end (`emptyCredits`).
 -}
@@ -38,16 +32,16 @@ import Data.Maybe( fromMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( boxTag, child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
-import Lidar.Passes.Common( trivialTy, defGamma, NameSupply, dropValue, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
+import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
+import Lidar.Passes.Common( defGamma, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
 
 -- `reJoins`: the sizes of the credits that each join point in scope asks for
-data REnv = REnv{ reEnv :: Env, reGamma :: Gamma, reJoins :: M.Map Name [Int], reAsk :: Bool }
+data REnv = REnv{ reEnv :: Env, reGamma :: Gamma, reJoins :: M.Map Name [Int] }
 
 -- `rsCredits`: the available credits, newest first;
 -- `rsAsked`: in the body of a join point, the credits that it asks for;
@@ -79,8 +73,7 @@ takeCredit n
   = do cs <- credits
        case [r | (r,m) <- cs, m == n] of
          (r:_) -> spend r >> return (Just r)
-         [] -> do canAsk <- asks reAsk
-                  mbAsked <- if canAsk then gets rsAsked else return Nothing
+         [] -> do mbAsked <- gets rsAsked
                   case mbAsked of
                     Just as -> do r <- fresh
                                   modify (\s -> s{ rsAsked = Just (as ++ [(r,n)]) })
@@ -92,7 +85,7 @@ scope :: Maybe Credits -> R a -> R (a, Maybe Credits)
 scope ask action
   = do s <- get
        put s{ rsCredits = [], rsAsked = ask }
-       x <- local (\re -> re{ reAsk = True }) action
+       x <- action
        s' <- get
        put s'{ rsCredits = rsCredits s, rsAsked = rsAsked s }
        return (x, rsAsked s')
@@ -102,7 +95,7 @@ reuseProgram :: Program -> (Program,[String])
 reuseProgram prog = perBody reuseDef prog
   where
     reuseDef d
-      | passReuse (passesOf d) = emptyCredits <$> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty True) (RS (freshFor d) [] Nothing M.empty)
+      | passReuse (passesOf d) = emptyCredits <$> evalM (ruE (defBody d)) (REnv (envOf prog) (defGamma d) M.empty) (RS (freshFor d) [] Nothing M.empty)
       | otherwise = Right (defBody d)
 
 bind :: [(Path,Ty)] -> R a -> R a
@@ -150,23 +143,6 @@ ruE expr
         -> do env <- asks reEnv
               t <- liftE (globType env g ts)
               LetGlob x g ts <$> bind [(x,V t)] (ruE e)
-      Join j [] [] e (IsUnique z u@(UnboxRu z' _) s)
-        | z == z', Just u' <- passFreed j (child z SCredit) u, sharedJump j z s
-        -> do g <- asks reGamma
-              contents <- liftE (inferAVar g z >>= boxContents)
-              n <- liftE (reuseSize contents)
-              r <- fresh
-              let desc = Just (Contents (Just (boxTag z)) (Just (Var (child z SContents))) contents)
-                  t = VReuse MaybeEmpty n desc
-              ((e',used),as) <- scope (Just []) (bind [(r,V t)] (do
-                setCredits [(r,n)]
-                body <- ruE e
-                used <- notElem r . map fst <$> credits
-                return (body,used)))
-              let ps = [(r,Owned,t) | used]
-                  entry | used = IsUnique z u' (substJump j (\ts vs -> Jump j ts (vs ++ [NoReuse n desc])) s)
-                        | otherwise = IsUnique z u s
-              finishJoin j [] ps e' (fromMaybe [] as) entry
       Join j tvs ps e1 e2
         -> do (e1',as) <- scope (Just []) (bind [(x,V t) | (x,_,t) <- ps] (ruE e1))
               finishJoin j tvs ps e1' (fromMaybe [] as) e2
@@ -198,7 +174,9 @@ ruE expr
             dropA env a
               = case boxContents a >>= reuseSize of
                   Right n -> do r <- fresh
-                                offer r n (dropReuse x r n) (Drop x) e
+                                g <- asks reGamma
+                                t <- liftE (dropRuCredit g x)
+                                bind [(r,V t)] (offer r n (return . DropRu x r) (Drop x) e)
                   -- A single-constructor datatype (such as FIP padding) can hide
                   -- a reusable box. Unrolling transfers ownership without copying.
                   Left _ | Right b@(ABox s) <- dataBody env a, Right _ <- reuseSize s
@@ -213,7 +191,7 @@ ruE expr
                 _ -> fail ("free of a non-credit: " ++ show r)
       IsUnique x e1 e2
         -> do g <- asks reGamma
-              es <- branchActionsWith True [withGamma (uniqueGamma g x) (ruE e1), sharedDrop x e2]
+              es <- branchActions [withGamma (uniqueGamma g x) (ruE e1), ruE e2]
               return (IsUnique x (es !! 0) (es !! 1))
       IfFull r e1 e2
         -> do es <- branches [([],e1),([],e2)]
@@ -265,20 +243,7 @@ ruE expr
   where
     plain = descendE pure ruV (\_ e -> ruE e) expr
 
--- DropSpec can nest specializations before the original free/jump. Only accept jumps
--- that release this block, so the reserved parameter always has its own source.
-passFreed :: Name -> Path -> VExpr -> Maybe VExpr
-passFreed j r (Free r' (Jump k ts vs))
-  | r == r', j == k = Just (Jump k ts (vs ++ [Var r]))
-passFreed j _ (Jump k _ _) | j == k = Nothing
-passFreed j r e = descendE Just Just (\_ -> passFreed j r) e
-
-sharedJump :: Name -> Path -> VExpr -> Bool
-sharedJump j z (Dup _ _ e) = sharedJump j z e
-sharedJump j z (Drop x (Jump k [] [])) = x == z && k == j
-sharedJump _ _ _ = False
-
--- Finish the ordinary credit requests after any source-specific parameters.
+-- Add the credits that the body asks for as parameters.
 finishJoin :: Name -> [TVar] -> [(Path,Mode,VType)] -> VExpr -> Credits -> VExpr -> R VExpr
 finishJoin j tvs ps body rs entry
   = do entry' <- local (\re -> re{ reJoins = M.insert j (map snd rs) (reJoins re) }) (ruE entry)
@@ -301,55 +266,27 @@ offer r n use unusedOp e
                          return (unusedOp e')
                  else use e'
 
--- the paper's `[dropru]`, derived from `[if-unique]` and `[unbox-ru]`
-dropReuse :: Path -> Path -> Int -> VExpr -> R VExpr
-dropReuse x r n e
-  = do g <- asks reGamma
-       env <- asks reEnv
-       s <- liftE (inferAVar g x >>= boxContents)
-       let y = child x SContents
-           -- as in `DropSpec`, both branches describe the block, so that `FillCredits` can fill it
-           desc = Just (Contents (Just (boxTag x)) (Just (Var y)) s)
-           -- the contents are read once
-           readY = if M.member y g then id else Unbox x y
-       body <- dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y (V s) (Ret (Var (child x SCredit)))
-       return (readY (Let r (VReuse MaybeEmpty n desc) (IsUnique x (UnboxRu x body)
-                                               (Drop x (Ret (NoReuse n desc))))
-                        e))
-
 -- every branch starts with the same credits, plus those that earlier branches asked for;
 -- credits used in some branch are freed in the others
 branches :: [([(Path,Ty)],VExpr)] -> R [VExpr]
 branches alts = branchActions [bind bs (ruE e) | (bs,e) <- alts]
 
--- DropSpec's shared arm only duplicates fields before releasing the tested box. Duplication cannot make that box unique, so do not offer its block for reuse.
--- Stop at any other operation: a release or call could change its reference count.
-sharedDrop :: Path -> VExpr -> R VExpr
-sharedDrop z (Dup n x e) = Dup n x <$> sharedDrop z e
-sharedDrop z (Drop x e) | x == z = Drop x <$> ruE e
-sharedDrop _ e = ruE e
-
 branchActions :: [R VExpr] -> R [VExpr]
-branchActions = branchActionsWith False
-
-branchActionsWith :: Bool -> [R VExpr] -> R [VExpr]
-branchActionsWith unique alts
+branchActions alts
   = do cs <- credits
        as0 <- asked
-       let run _ [] = return []
-           run prior (action:rest)
+       let run [] = return []
+           run (action:rest)
              = do as <- asked
-                  let shared = unique && not (null prior)
-                      incoming = if shared then [c | c <- cs, fst c `elem` concat prior] else cs
-                      avail = incoming ++ (as \\ as0)
+                  let avail = cs ++ (as \\ as0)
                   setCredits avail
-                  e' <- local (\re -> re{ reAsk = reAsk re && not shared }) action
+                  e' <- action
                   left <- credits
                   as' <- asked
                   let used = [r | (r,_) <- avail ++ (as' \\ as), r `notElem` map fst left]
-                  rs <- run (used:prior) rest
+                  rs <- run rest
                   return ((e',used):rs)
-       rs <- run [] alts
+       rs <- run alts
        let usedAny = nub (concatMap snd rs)
        setCredits [c | c <- cs, fst c `notElem` usedAny]
        return [freeAll e [r | r <- usedAny, r `notElem` used] | (e,used) <- rs]

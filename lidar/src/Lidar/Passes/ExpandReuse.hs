@@ -39,7 +39,7 @@
   tag, so that every alternative writes the tag and the C compiler can select it without a
   branch.
 
-  The test that made the credit is Lean's `reset`, which `DropSpec` and `Reuse` already expand,
+  The test that made the credit is Lean's `reset`, which `DropSpec` already expands,
   and whose credit `FillCredits` makes full where the continuation always allocates in it.
   A credit is full where it is bound at a full type (`◆n`), by `[unbox-ru]` or `[copy-ru]`, and
   in the first branch of a test.

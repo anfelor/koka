@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
-{- Drop specialization (after Perceus, before reuse).
+{- Drop specialization (after reuse).
 
   Perceus takes the descendants of the contents of a box `z` that it gives up by duplicating them
   and dropping the box:
@@ -23,8 +23,8 @@
     if-unique z then (let @ r' = z in drop ..; free r'; jump j())
     else (dup x₁; ..; dup xₙ; drop z; jump j())
 
-  The shared branch is the original code. If `e` allocates a block of the same size, `Reuse`
-  passes the credit to the join point instead of freeing it.
+  The shared branch is the original code. Where `e` allocates a block of the same size, `Reuse`
+  has made the drop a `drop-reuse`, specialized below.
 
   Perceus reaches a descendant in the contents of an inner box one level at a time: it
   duplicates the pointer `q` to the inner box `b` in the contents of `z`, and settles `q` after
