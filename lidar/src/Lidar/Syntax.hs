@@ -917,12 +917,23 @@ data VExpr
   --   Γ, x : A ⊢ drop x; e : W            Γ, x : ctx⟨A,B⟩ ⊢ drop x; e : W
   --
   -- Other unboxed values are dropped by destructuring them (`Passes.Common.dropValue`).
-  -- Dropping a context drops its `res`. The paper's `[dropru]` is derived (`Reuse.dropReuse`):
+  -- Dropping a context drops its `res`.
+  | Drop Path VExpr
+
+  --   Γ, r : ◇n[tag(x); x.contents : V] | J ⊢ e : W    x : Box V    |V| = n
+  --  ───────────────────────────────────────────────────────────────── [drop-ru]
+  --   Γ, x : Box V | J ⊢ let r = drop-reuse x in e : W
+  --
+  -- The paper's `[dropru]`: drops x and gives back its block as a credit if x was unique
+  -- (after dropping the rest of its contents), and an empty credit otherwise. Like the binder
+  -- of `[copy-ru]`, r is a new root. The description names `x.contents`, which need not be in
+  -- scope. Contents duplicated before the form stay owned after it, as with `[drop]`. Only
+  -- `Reuse` makes it and `DropSpec` expands it, so code generation never sees it:
   --
   --   let r = drop-reuse x in e  ≜  let box x.contents = x in
   --                                 let r = (if-unique x then (let @ r' = x in discard x.contents; ret r')
   --                                          else (drop x; ret no-reuse n)) in e
-  | Drop Path VExpr
+  | DropRu Path Path VExpr
 
   --       Γ ⊢ e : W
   --  ─────────────────────────── [free]

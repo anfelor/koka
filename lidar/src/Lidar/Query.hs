@@ -10,7 +10,7 @@
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
 module Lidar.Query( Gamma, noJoins, bindAll, checkE, inferE, inferA, inferV, globType, signature
-                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma
+                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
 
@@ -149,6 +149,8 @@ inferExpr env g js expr
       UnboxRu v e -> do g' <- unboxRuGamma g v
                         inferE env g' js e
       CopyRu z r e -> do g' <- copyRuGamma g z r
+                         inferE env g' js e
+      DropRu x r e -> do g' <- dropRuGamma g x r
                          inferE env g' js e
       AllocRu z r e -> do g' <- allocRuGamma g z r
                           inferE env g' js e
@@ -358,6 +360,15 @@ copyRuGamma g z r
   = do s <- inferAVar g z >>= boxContents
        n <- reuseSize s
        return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Just (Var (child z SContents))) s)))) g)
+
+-- The context of the body of `[drop-ru]`: the binder is a credit that may be empty, with the
+-- description of the block of x, a new root. As after `[drop]`, x stays in the context, so
+-- that its children that were duplicated before keep their types (`CheckLinear` consumes x).
+dropRuGamma :: Gamma -> Path -> Path -> Q Gamma
+dropRuGamma g x r
+  = do s <- inferAVar g x >>= boxContents
+       n <- reuseSize s
+       return (M.insert r (V (VReuse MaybeEmpty n (Just (Contents (Just (boxTag x)) (Just (Var (child x SContents))) s)))) g)
 
 -- The context of the body of `[alloc-ru]`: the binder is a credit with the tag of `z` and unknown
 -- contents, a new root.

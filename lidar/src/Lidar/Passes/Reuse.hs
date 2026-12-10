@@ -230,6 +230,7 @@ ruE expr
         -> do g <- asks reGamma
               g' <- liftE (allocRuGamma g z r)
               AllocRu z r <$> withGamma g' (ruE e)
+      DropRu{} -> fail ("unexpected drop-reuse before Reuse: " ++ show expr)
       Lock z e
         -> do re <- ask
               g' <- liftE (lockGamma (reGamma re) z)

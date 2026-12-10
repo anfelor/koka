@@ -31,7 +31,7 @@ import Lidar.Syntax
 import Lidar.Types( inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Destruct(..), descendV, destructAOf, destructVOf )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
-import Lidar.Query( Gamma, litType, bindAll, globType, altTypes, lamGamma, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, litType, bindAll, globType, altTypes, lamGamma, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma )
 import Lidar.Pretty( ppr )
 
 -- the environment, the types of the variables, and the type parameters and parameter types of
@@ -125,6 +125,7 @@ annE c expr w
                         in IfFull r <$> annE full e1 w <*> annE c e2 w
       UnboxRu z e -> UnboxRu z <$> within (unboxRuGamma gamma z) e
       CopyRu z r e -> CopyRu z r <$> within (copyRuGamma gamma z r) e
+      DropRu x r e -> DropRu x r <$> within (dropRuGamma gamma x r) e
       AllocRu z r e -> AllocRu z r <$> within (allocRuGamma gamma z r) e
       Lock z e -> Lock z <$> within (lockGamma gamma z) e
       Join j tvs ps e1 e2 -> do ps' <- annParams c ps
