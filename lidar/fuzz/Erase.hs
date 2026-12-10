@@ -136,6 +136,8 @@ eraseE expr
       IfFull r e1 e2 -> IfFull r (eraseE e1) (eraseE e2)
       UnboxRu z e -> UnboxRu z (eraseE e)
       CopyRu z r e -> CopyRu z r (eraseE e)
+      DropRu x r e -> DropRu x r (eraseE e)
+      ReuseBox t r e -> ReuseBox t r (eraseE e)
       AllocRu z r e -> AllocRu z r (eraseE e)
       Lock z e -> Lock z (eraseE e)
       Join j tvs ps e1 e2 -> Join j tvs (params ps) (eraseE e1) (eraseE e2)

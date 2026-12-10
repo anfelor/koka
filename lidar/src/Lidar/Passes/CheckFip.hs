@@ -59,7 +59,7 @@ import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, d
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( Way(..), recGroups, transferOf, trivialTy, underLevels )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
-import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
 
 -- The allocations of the most allocating path; whether there are allocations, calls to the
 -- recursive group, and both in sequence; and the types of the values boxed for polymorphism.
@@ -304,6 +304,11 @@ fipE expr
       DropRu x r e
         -> do g <- asks fGamma
               g' <- liftE (dropRuGamma g x r)
+              local (\fe -> fe{ fGamma = g' }) (withFull [r] (fipE e))
+      -- the box is unique, so its contents are moved out and its block becomes a full credit
+      ReuseBox t r e
+        -> do g <- asks fGamma
+              g' <- liftE (reuseBoxGamma g t r)
               local (\fe -> fe{ fGamma = g' }) (withFull [r] (fipE e))
       Lock z e
         -> do fe <- ask

@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( defGamma, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -209,6 +209,11 @@ ruE expr
               g' <- liftE (allocRuGamma g z r)
               AllocRu z r <$> withGamma g' (ruE e)
       DropRu{} -> fail ("unexpected drop-reuse before Reuse: " ++ show expr)
+      -- a `free r` in the body is offered as any other
+      ReuseBox t r e
+        -> do g <- asks reGamma
+              g' <- liftE (reuseBoxGamma g t r)
+              ReuseBox t r <$> withGamma g' (ruE e)
       Lock z e
         -> do re <- ask
               g' <- liftE (lockGamma (reGamma re) z)

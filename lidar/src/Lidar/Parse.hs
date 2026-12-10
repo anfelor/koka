@@ -564,7 +564,7 @@ letP
       , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocRu z r <$> exprP)
       , kw "lock" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Lock z <$> exprP)
       , do raw <- pathP
-           (sym ":" >> typed raw) <|> (sym "=" >> (dropRu raw <|> proj raw)) ]
+           (sym ":" >> typed raw) <|> (sym "=" >> (dropRu raw <|> reuseBox raw <|> proj raw)) ]
   where
     unscalar = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- rootBinder raw; Unscalar z x <$> exprP
     destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (Var z) (const step) raw; form z x <$> exprP
@@ -576,6 +576,7 @@ letP
                    kw "in"
                    Let x t e1 <$> exprP
     dropRu raw = do kw "drop-reuse"; x <- localP; kw "in"; r <- rootBinder raw; DropRu x r <$> exprP
+    reuseBox raw = do kw "reuse"; t <- localP; kw "in"; r <- rootBinder raw; ReuseBox t r <$> exprP
     proj raw = do (v,i) <- projected
                   kw "in"
                   x <- childBinder v (\f -> SField i (Field (labelName f))) raw

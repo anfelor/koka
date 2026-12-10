@@ -68,7 +68,7 @@ reserved :: String -> Bool
 reserved s = null s || "(" `isPrefixOf` s || s `elem` keywords || "box@" `isPrefixOf` s || any numbered ["v","inj","inj-a","reuse","no-reuse","cell"]
   where
     numbered p = p `isPrefixOf` s && not (null (drop (length p) s)) && all isDigit (drop (length p) s)
-    keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop drop-reuse free"
+    keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop drop-reuse reuse free"
                       ++ " if-unique if-full then else join rec and jump fn gen forall exists unreachable"
                       ++ " cast cast-ev total exceptional memoize ctx ctx-copy hole some null is-null up down lock @ @copy _"
                       ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I World NaN Infinity"
@@ -332,6 +332,7 @@ prettyExpr pp expr
       UnboxRu z e -> letIn emptyDoc ("@" <+> pp (child z SCredit)) (pp z) e
       CopyRu z r e -> letIn emptyDoc ("@copy" <+> pp r) (pp z) e
       DropRu x r e -> letIn emptyDoc (pp r) ("drop-reuse" <+> pp x) e
+      ReuseBox t r e -> letIn emptyDoc (pp r) ("reuse" <+> pp t) e
       AllocRu z r e -> letIn emptyDoc ("@alloc" <+> pp r) (pp z) e
       Lock z e -> letIn emptyDoc ("lock" <+> pp (child z SCredit)) (pp z) e
       Join j tvs ps e1 e2 -> vsep [ "join" <+> nm j <> tyParams tvs <> params pp ps <+> "="

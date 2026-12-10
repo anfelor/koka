@@ -48,7 +48,8 @@
   take its contents and keep its block as a credit: it splits `z` into its contents and its
   block `z.credit`, which the body consumes as the children of `z` (`z` itself is out of
   scope). `CopyRu` only reads the block of `z` and binds a copy of it as a new root;
-  `DropRu` consumes `x` like `Drop` and binds its block as a new root. `Lock`
+  `DropRu` consumes `x` like `Drop` and binds its block as a new root. `ReuseBox` is checked
+  as its definition, a dup of the contents of `t` before `DropRu`. `Lock`
   is checked like `UnboxRu`, but needs an owned box, and its block is a cell. A cell is
   linear: it is owned and not trivial, so it must be consumed (as `Check` rejects a dup or a
   drop of it, by `memoize`, a uniqueness test or a call or jump). A token is linear too.
@@ -106,7 +107,7 @@ import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScr
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
-import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
 
 -- A join capture may be passed even as unique, so its uses are checked as if it were
 -- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
@@ -670,6 +671,13 @@ checkE env g js q expr
                          when (persistent tr x) (fail ("drop of a persistent variable: " ++ show x))
                          g' <- liftE (dropRuGamma g x r)
                          before (consume env g x) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e))
+      -- `dup t.contents; let r = drop-reuse t in e`: consumes `t`, whose contents stay owned
+      -- and whose block becomes a new root
+      ReuseBox t r e -> do tr <- get
+                           when (persistent tr t) (fail ("reuse of a persistent variable: " ++ show t))
+                           g' <- liftE (reuseBoxGamma g t r)
+                           before (useVar env g Borrowed (-1) True (child t SContents))
+                                  (before (consume env g t) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e)))
       Free r e -> before (consume env g r) (checkE env g js q e)
       Dup n x e -> do liftE (inferVar g x >>= checkDupType)
                       before (useVar env g Borrowed (-n) True x) (checkE env g js q e)

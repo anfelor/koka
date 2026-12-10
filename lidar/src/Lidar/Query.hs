@@ -10,7 +10,7 @@
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
 module Lidar.Query( Gamma, noJoins, bindAll, checkE, inferE, inferA, inferV, globType, signature
-                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, dropRuCredit, allocRuGamma, lockGamma, uniqueGamma
+                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, dropRuGamma, dropRuCredit, reuseBoxGamma, reuseDef, allocRuGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
 
@@ -152,6 +152,8 @@ inferExpr env g js expr
                          inferE env g' js e
       DropRu x r e -> do g' <- dropRuGamma g x r
                          inferE env g' js e
+      ReuseBox t r e -> do g' <- reuseBoxGamma g t r
+                           inferE env g' js e
       AllocRu z r e -> do g' <- allocRuGamma g z r
                           inferE env g' js e
       Lock z e -> do g' <- lockGamma g z
@@ -375,6 +377,27 @@ dropRuCredit g x
   = do s <- inferAVar g x >>= boxContents
        n <- reuseSize s
        return (VReuse MaybeEmpty n (Just (Contents (Just (boxTag x)) (Just (Var (child x SContents))) s)))
+
+-- The context of the body of `[reuse]`: that of `[unbox-ru]`, with the credit `r` that may be
+-- empty in place of `t.credit`.
+reuseBoxGamma :: Gamma -> Path -> Path -> Q Gamma
+reuseBoxGamma g t r
+  = do g' <- unboxRuGamma g t
+       c <- dropRuCredit g t
+       return (M.insert r (V c) (M.delete (child t SCredit) g'))
+
+-- The definition of `let r = reuse t in e`, with the dup of the contents in the shared branch:
+--
+--   let r : ◇n[..] = if-unique t then (let @ t.credit = t in ret t.credit)
+--                    else (dup t.contents; drop t; ret no-reuse n [..]) in e
+reuseDef :: Gamma -> Path -> Path -> VExpr -> Q VExpr
+reuseDef g t r e
+  = do _ <- reuseBoxGamma g t r
+       c <- dropRuCredit g t
+       case c of
+         VReuse _ n desc -> do let shared = Dup 1 (child t SContents) (Drop t (Ret (NoReuse n desc)))
+                               return (Let r c (IsUnique t (UnboxRu t (Ret (Var (child t SCredit)))) shared) e)
+         _ -> Left ("reuse of a box without a block: " ++ show t)
 
 -- The context of the body of `[alloc-ru]`: the binder is a credit with the tag of `z` and unknown
 -- contents, a new root.

@@ -50,6 +50,21 @@
     let r = drop-reuse z in e  ≜  let box z.contents = z in
                                   let r = (if-unique z then (let @ r' = z in discard z.contents; ret r')
                                            else (drop z; ret no-reuse n)) in e
+
+  A `let r = reuse t in e` moves the contents of `t` out (their fields are read before it). The
+  drops of fields `f̄` of the contents at the start of `e` (and the dereferences of pointer fields
+  among them, which move before the form) move into its unique branch, and cancel the dups of
+  the shared one, which duplicates the other fields:
+
+    let r = reuse t in drop f̄; e
+      ~>  join j(r) = e
+          if-unique t then (let @ r' = t in drop f̄; jump j(r'))
+          else (dup <fields of t.contents not in f̄>; drop t; jump j(no-reuse n))
+
+  Where `e` starts with `free r`, the unique branch frees the block instead and the join point
+  takes no credit; this plain case is left as `dup <fields not in f̄>; drop t; e` under the same
+  condition as a plain drop. A form not followed by drops or `free r` becomes its definition
+  (`reuseDef`).
 -}
 module Lidar.Passes.DropSpec( dropSpecProgram ) where
 
@@ -60,7 +75,7 @@ import Lidar.Build( compose )
 import Lidar.Traversal( child, fieldsAt, stepsFrom, subexprs, within )
 import Lidar.Passes.Common( Way(..), transferOf, underLevels, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, get, liftE, local, put, state )
-import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
+import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit, reuseBoxGamma, reuseDef )
 
 type D a = M (Env,Gamma) NameSupply a
 
@@ -87,6 +102,7 @@ dsE expr
                    Nothing -> keepTransfer expr
          _ -> case expr of
                 DropRu z r e -> dropReuse z r e
+                ReuseBox t r e -> reuseBox t r e
                 _ -> typedChildren dsE expr
 
 -- A transfer that is not specialized: its dups and drop stay as they are.
@@ -101,8 +117,13 @@ keepTransfer expr
 dropsPerPassed :: Int
 dropsPerPassed = 3
 
-drops :: VExpr -> Int
-drops e = (case e of { Drop{} -> 1; _ -> 0 }) + sum (map drops (subexprs e))
+-- the number of drops, or dups, in an expression
+drops, dups :: VExpr -> Int
+drops = count (\e -> case e of { Drop{} -> True; _ -> False })
+dups = count (\e -> case e of { Dup{} -> True; _ -> False })
+
+count :: (VExpr -> Bool) -> VExpr -> Int
+count p e = fromEnum (p e) + sum (map (count p) (subexprs e))
 
 -- In the unique branch, a descendant under a pointer is duplicated, and its box is dropped after
 -- the dups of its descendants (so that the drop is specialized as well). The unique branch frees
@@ -144,6 +165,57 @@ dropReuse z r e
        discard <- dropValue (trivialTy env) (fresh "d") (scopeOf (M.keys g)) y (V s) (Ret (Var (child z SCredit)))
        body <- bind [(r,V t)] (dsE e)
        return (readY (Let r t (IsUnique z (UnboxRu z discard) (Drop z (Ret (NoReuse n desc)))) body))
+
+-- `let r = reuse t in e`. The drops of fields of `t.contents` at the start of `e` move into its
+-- unique branch, whose shared branch duplicates the other fields instead (the dereferences of
+-- pointer fields among them move before it). A plain drop (`free r` after the drops) is not
+-- specialized if the drops are more than `dropsPerPassed` per field passed on. Without drops
+-- or `free r`, it becomes its definition.
+reuseBox :: Path -> Path -> VExpr -> D VExpr
+reuseBox t r = reads []
+  where
+    p = child t SContents
+    -- the field of `t.contents` that a drop of `y` drops: `y`, or the pointer `y` dereferences
+    fieldOf y | not (y `within` p) = Nothing
+              | otherwise = case reverse (stepsFrom p y) of
+                              SDeref : ss | all isField ss -> Just (foldl child p (reverse ss))
+                              ss | all isField ss -> Just y
+                              _ -> Nothing
+    isField s = case s of
+                  SField _ _ -> True
+                  _ -> False
+    reads ds expr
+      = case expr of
+          Deref (Var x) _ _ | Just _ <- fieldOf x -> typedChildren (reads ds) expr
+          Drop y e | Just f <- fieldOf y -> reads (ds ++ [(y,f)]) e
+          _ -> expand ds expr
+    expand ds expr
+      = do (env,g) <- ask
+           s <- liftE (inferAVar g t >>= boxContents)
+           t'@(VReuse _ n desc) <- liftE (dropRuCredit g t)
+           g' <- liftE (reuseBoxGamma g t r)
+           let (plain,e) = case expr of
+                             Free r' e' | r' == r -> (True,e')
+                             _ -> (False,expr)
+               passed = dupExcept env g (map snd ds) p s
+               dropped = compose [Drop y | (y,_) <- ds]
+           body <- withGamma (if plain then M.delete r g' else g') (dsE e)
+           if null ds && not plain then liftE (reuseDef g t r body)
+           else if plain && length ds > dropsPerPassed * dups (passed (Ret UnitV)) then return (passed (Drop t body))
+           else do j <- state (freshNameFrom "dsj")
+                   let (ps,give,giveNone)
+                         | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
+                         | otherwise = ([(r,Owned,t')],Jump j [] [Var (child t SCredit)],Jump j [] [NoReuse n desc])
+                   return (Join j [] ps body (IsUnique t (UnboxRu t (dropped give)) (passed (Drop t giveNone))))
+
+-- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.
+dupExcept :: Env -> Gamma -> [Path] -> Path -> VType -> VExpr -> VExpr
+dupExcept env g xs v t e
+  | trivialTy env (V t) || any (v `within`) xs = e
+  | not (any (`within` v) xs) = Dup 1 v e
+  | otherwise = projectAll (scopeOf (M.keys g)) v fields (foldr (\(y,_,s) -> dupExcept env g xs y s) e fields)
+  where
+    fields = fieldsAt v t
 
 -- Drop `v : t` except for its descendants `xs`, which the unique branch passes on.
 dropExcept :: [Path] -> Path -> VType -> VExpr -> D VExpr

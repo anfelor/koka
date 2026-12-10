@@ -137,6 +137,7 @@ descendB fn fv fb expr
       UnboxRu v e           -> (\v' (_,e') -> UnboxRu v' e') <$> fn v <*> one (child v SCredit) [SCredit] e
       CopyRu v r e          -> (\v' (r',e') -> CopyRu v' r' e') <$> fn v <*> one r [] e
       DropRu v r e          -> (\v' (r',e') -> DropRu v' r' e') <$> fn v <*> one r [] e
+      ReuseBox v r e        -> (\v' (r',e') -> ReuseBox v' r' e') <$> fn v <*> one r [] e
       AllocRu v r e         -> (\v' (r',e') -> AllocRu v' r' e') <$> fn v <*> one r [] e
       Lock z e              -> (\z' (_,e') -> Lock z' e') <$> fn z <*> one (child z SCredit) [SCredit] e
       Join j tvs ps e1 e2   -> (\(ps',e1') e2' -> Join j tvs ps' e1' e2') <$> params ps e1 <*> plain e2
@@ -423,6 +424,7 @@ destructAOf expr
       UnboxRu{} -> Nothing
       CopyRu{} -> Nothing
       DropRu{} -> Nothing
+      ReuseBox{} -> Nothing
       AllocRu{} -> Nothing
       Lock{} -> Nothing
       Join{} -> Nothing
@@ -468,6 +470,7 @@ destructVOf expr
       UnboxRu{} -> Nothing
       CopyRu{} -> Nothing
       DropRu{} -> Nothing
+      ReuseBox{} -> Nothing
       AllocRu{} -> Nothing
       Lock{} -> Nothing
       Join{} -> Nothing

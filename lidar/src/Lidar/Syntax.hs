@@ -931,6 +931,19 @@ data VExpr
   -- `Reuse` makes it and `DropSpec` expands it (see its header), so code generation never sees it.
   | DropRu Path Path VExpr
 
+  --   Γ, t.contents : V, r : ◇n[tag(t); t.contents : V] | J ⊢ e : W    t : Box V    |V| = n
+  --  ─────────────────────────────────────────────────────────────────────── [reuse]
+  --   Γ, t : Box V, t.contents : V | J ⊢ let r = reuse t in e : W
+  --
+  -- Consumes t: its contents become owned, and its block a credit, full if t was unique (and
+  -- empty otherwise). As for `[unbox-ru]`, the contents must have been read. Like the binder of
+  -- `[copy-ru]`, r is a new root. Its definition (`Query.reuseDef`):
+  --
+  --   let r = reuse t in e  ≜  dup t.contents; let r = drop-reuse t in e
+  --
+  -- `DropSpec` expands it (see its header), so code generation never sees it.
+  | ReuseBox Path Path VExpr
+
   --       Γ ⊢ e : W
   --  ─────────────────────────── [free]
   --   Γ, r : ◇n ⊢ free r; e : W
