@@ -230,7 +230,7 @@ genCall ctx n t
   = case [(f,tvs,ps,q,r) | (f,SigFun tvs ps q r _) <- M.toList (geSigs (cEnv ctx))] of
       [] -> return Nothing
       fs -> do (f,tvs,ps,q,r) <- g (elements fs)
-               tys <- g (replicateM (length tvs) (genAType (scope ctx) 1))
+               tys <- g (mapM (genTyArg (scope ctx)) tvs)
                margs <- allJust [genValAt m ctx (argFuel n) (inst tvs tys p) | (m,p) <- ps]
                let u = inst tvs tys r
                    unique = q == Unique
@@ -306,7 +306,7 @@ genLetGlob ctx n t
       [] -> return Nothing
       xs -> do y <- g (elements xs)
                case geSigs (cEnv ctx) M.! y of
-                 SigVal tvs u -> do tys <- g (replicateM (length tvs) (genAType (scope ctx) 1))
+                 SigVal tvs u -> do tys <- g (mapM (genTyArg (scope ctx)) tvs)
                                     x <- freshRoot
                                     let u' = inst tvs tys u
                                     Just . LetGlob x y tys <$> genE (bind x (V u') ctx) n t
@@ -359,6 +359,7 @@ typed v
                  Box w -> typed w
                  Scalar w -> typed w
                  Lam{} -> True
+                 OpenCon{} -> True
                  _ -> False
 
 destruct :: Ctx -> Int -> VType -> Bound -> G (Maybe VExpr)
@@ -412,7 +413,8 @@ destructV ctx n t z v u
                  AScalar _ -> True
                  ASum _ -> True
                  AFun _ _ -> True
-                 ACon _ _ -> either (const False) (const True) (dataBody (lidarEnv (cEnv ctx)) a)
+                 ACon tn _ -> either (const False) (const True) (dataBody (lidarEnv (cEnv ctx)) a)
+                              || not (null (openCons (cEnv ctx) tn))
                  _ -> False
     share k = n `div` k
     dedup = foldr (\l ls -> if any (sameLit l) ls then ls else l : ls) []
@@ -431,6 +433,7 @@ destructA ctx n t z ls a
               Just . Unroll z x <$> genE (bindL x (A b) labels ctx) n t
       ASum ts -> g (frequency [(3, return True), (if length ts > 1 then 1 else 0, return False)]) >>= \isCase ->
                  if isCase then caseA ts else splitA ts
+      ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn -> caseOpen tys cs
       _ -> return Nothing
   where
     conOf i = case ls of
@@ -448,6 +451,16 @@ destructA ctx n t z ls a
                          else do d <- freshRoot
                                  Just . (,) d <$> genE (bindL d (A (ASum rest)) ls ctx) m t
                   return (Just (CaseA z alts def))
+    -- some of the constructors (at least one, so that it prints as a `case` of an open type),
+    -- and the default
+    caseOpen tys cs = do k <- g (choose (1, length cs))
+                         chosen <- take k <$> g (shuffle cs)
+                         let m = n `div` (k + 1)
+                         alts <- forM chosen $ \(c,tvs,fs) ->
+                                   do xs <- mapM (const freshRoot) fs
+                                      let ctx' = foldr (\(x,f) -> bind x (V (inst tvs tys f))) ctx (zip xs fs)
+                                      (,,) c xs <$> genE ctx' m t
+                         Just . CaseOpen z alts <$> genE ctx m t
     splitA ts = do k <- g (elements (map fst (drop 1 ts)))
                    let (l,r) = span ((< k) . fst) ts
                    x <- freshRoot
@@ -568,6 +581,8 @@ genAVal ctx n a
       AScalar r -> fmap Scalar <$> genVal ctx n (VRaw r)
       ASum ts -> tryOptions [(1, fmap (InjA i a) <$> genAVal ctx (n-1) ti) | (i,ti) <- ts]
       ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Roll a) <$> genAVal ctx n b
+      ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn
+        -> tryOptions [(1, fmap (OpenCon c tys) <$> allJust [genVal ctx (n-1) (inst tvs tys f) | f <- fs]) | (c,tvs,fs) <- cs]
       APrim PInt -> return (Just (Constant (ConstInt (2^(64::Int)))))
       APrim PString -> Just . Constant . ConstString <$> g genString
       AFun ps r -> tryOptions ((1, funs) : [(2, lam ps r) | n >= 0])

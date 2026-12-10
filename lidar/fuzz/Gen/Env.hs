@@ -13,8 +13,14 @@
   credits, cells, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?` inside a heap
   block. Context types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
   type of a field that a context of A can have its hole in (`holeTypes`).
+
+  The IR has no kinds: the generator keeps them apart by number. The type parameters of
+  signatures from 50 on are higher-kinded (`higherKinded`), of kind `* -> *`: a type applies
+  them (`a⟨B⟩`), and a call instantiates them with a type lambda, a partially applied datatype
+  or another such variable (`genTyArg`).
 -}
-module Gen.Env( GEnv(..), TyScope(..), genEnv, genVType, genAType, genRaw, scopeOf, refTypes, holeTypes ) where
+module Gen.Env( GEnv(..), TyScope(..), genEnv, genVType, genAType, genTyArg, genRaw, scopeOf, refTypes, holeTypes
+              , openCons ) where
 
 import qualified Data.Map as M
 import Control.Monad( replicateM, forM )
@@ -38,15 +44,22 @@ data TyScope = TyScope{ tsCons :: [(Name,Int)], tsVars :: [TVar], tsCtxs :: [(AT
 scopeOf :: GEnv -> [TVar] -> TyScope
 scopeOf env tvs = TyScope [(tdefName d, length (tdefParams d)) | d <- M.elems (geTypes env), isNamed d] tvs (geCtxs env)
   where
-    -- a value datatype is inlined at its uses, an open one has no constructors here
+    -- a value datatype is inlined at its uses
     isNamed d = case tdefBody d of
-                  BodyRef _ -> True
-                  BodyAbstract -> True
-                  _ -> False
+                  BodyValue _ -> False
+                  _ -> True
 
 -- the reference datatypes with a body
 refTypes :: GEnv -> [TypeDef]
 refTypes env = [d | d@TypeDef{ tdefBody = BodyRef _ } <- M.elems (geTypes env)]
+
+-- the constructors of an open datatype, with their type parameters and fields
+openCons :: GEnv -> Name -> [(Name,[TVar],[VType])]
+openCons env n = [(c,tvs,fs) | (c, SigCon tvs fs n') <- M.toList (geSigs env), n' == n]
+
+-- the higher-kinded type variables, of kind `* -> *`
+higherKinded :: TVar -> Bool
+higherKinded v = 50 <= v && v < 100
 
 genRaw :: Gen Raw
 genRaw = elements allRaws
@@ -56,10 +69,26 @@ genAType :: TyScope -> Int -> Gen AType
 genAType sc d
   = frequency ([ (3, return (APrim PInt)), (1, return (APrim PString)), (1, return AUnit)
                , (1, AScalar <$> genRaw), (1, return AAny) ]
-               ++ [ (4, AVar <$> elements (tsVars sc)) | not (null (tsVars sc)) ]
+               ++ [ (4, AVar <$> elements vs) | let vs = filter (not . higherKinded) (tsVars sc), not (null vs) ]
+               ++ [ (2, (\h b -> AApp h [b]) <$> elements hs <*> genAType sc (d-1))
+                  | d > 0, let hs = filter higherKinded (tsVars sc), not (null hs) ]
                ++ [ (4, do (n,k) <- elements (tsCons sc); ACon n <$> replicateM k (genAType sc (d-1))) | d > 0, not (null (tsCons sc)) ]
                ++ [ (2, ABox <$> genVType sc False (d-1)) | d > 0 ]
                ++ [ (1, genFun sc (d-1)) | d > 0 ])
+
+-- A type argument for a type variable: of its kind. One of kind `* -> *` is a type lambda, a
+-- datatype applied to all but its last argument, or a variable of that kind.
+genTyArg :: TyScope -> TVar -> Gen AType
+genTyArg sc v
+  | higherKinded v
+  = frequency ([ (3, ALam [lam] <$> genAType sc{ tsVars = lam : tsVars sc } 1) ]
+               ++ [ (2, do (n,k) <- elements cs; ACon n <$> replicateM (k-1) (genAType sc 0)) | not (null cs) ]
+               ++ [ (1, AVar <$> elements hs) | not (null hs) ])
+  | otherwise = genAType sc 1
+  where
+    lam = 3000
+    cs = [c | c@(_,k) <- tsCons sc, k > 0]
+    hs = filter higherKinded (tsVars sc)
 
 -- the type of a closure: its parameters are owned
 genFun :: TyScope -> Int -> Gen AType
@@ -111,30 +140,38 @@ genEnv
        nRef <- choose (0,4)
        nAbs <- choose (0,1)
        nVal <- choose (0,1)
-       tstems <- distinctStems (nRef + nAbs + nVal) stems
+       nOpen <- choose (0,1)
+       tstems <- distinctStems (nRef + nAbs + nVal + nOpen) stems
        let (refNames, rest) = splitAt nRef (map global tstems)
-           (absNames, valNames) = splitAt nAbs rest
+           (absNames, rest2) = splitAt nAbs rest
+           (valNames, openNames) = splitAt nVal rest2
        refArities <- replicateM nRef (frequency [(3, return 0), (3, return 1), (1, return 2)])
-       let cons0 = zip refNames refArities ++ [(n,0) | n <- absNames]
+       openArities <- replicateM nOpen (frequency [(2, return 0), (1, return 1)])
+       let cons0 = zip refNames refArities ++ [(n,0) | n <- absNames] ++ zip openNames openArities
        -- the constructors of a module have distinct names: three for each datatype
-       cpool <- chunks <$> distinctStems (3 * (nRef + nVal)) labelStems
+       cpool <- chunks <$> distinctStems (3 * (nRef + nVal + nOpen)) labelStems
        refs <- forM (zip3 refNames refArities cpool) $ \(n,k,cs) -> genRefType (TyScope cons0 [0 .. k-1] []) n k cs
        vals <- mapM (\(n,cs) -> genValueType (TyScope cons0 [] []) n cs) (zip valNames (drop nRef cpool))
+       opens <- forM (zip3 openNames openArities (drop (nRef + nVal) cpool)) $ \(n,k,cs) ->
+                  genOpenCons (TyScope cons0 [0 .. k-1] []) m n k cs
        let abstracts = [TypeDef n [] BodyAbstract [] | n <- absNames]
-           types = M.fromList [(tdefName d, d) | d <- refs ++ abstracts ++ vals]
+           openDefs = [TypeDef n [0 .. k-1] BodyOpen [] | (n,k) <- zip openNames openArities]
+           types = M.fromList [(tdefName d, d) | d <- refs ++ abstracts ++ vals ++ openDefs]
        ctxs <- genCtxTypes types (TyScope cons0 [] []) [(tdefName d, length (tdefParams d)) | d <- refs]
        let env0 = GEnv (newModuleName m) types M.empty M.empty [] ctxs
        nFun <- choose (1,5)
        nGlob <- choose (0,2)
        nExt <- choose (0,2)
-       gstems <- distinctStems (nFun + nGlob + nExt) stems
+       -- open constructors are signatures too
+       let conStems = concat (take nOpen (drop (nRef + nVal) cpool))
+       gstems <- distinctStems (nFun + nGlob + nExt) (filter (`notElem` conStems) stems)
        let (funNames, rest') = splitAt nFun (map global gstems)
            (globNames, extNames) = splitAt nGlob rest'
        funSigs <- mapM (const (genFunSig env0)) (funNames ++ extNames)
        globSigs <- mapM (const (genValSig env0)) globNames
        externs <- fmap concat $ forM (zip extNames (drop nFun funSigs)) $ \(n,s) ->
                     frequency [(1, return []), (1, (\x -> [(n,x)]) <$> genExtern m s)]
-       return env0{ geSigs = M.fromList (zip (funNames ++ extNames) funSigs ++ zip globNames globSigs)
+       return env0{ geSigs = M.fromList (zip (funNames ++ extNames) funSigs ++ zip globNames globSigs ++ concat opens)
                   , geExterns = M.fromList externs
                   , geDefined = funNames ++ globNames }
   where
@@ -170,6 +207,16 @@ genRefType sc n k cnames
                                 return (ABox (if exists then VExists [b] contents else contents), fs)) ]
     genDecl = frequency [(4, return Nothing), (1, Just . newQualified (nameModule n) <$> genStem stems)]
 
+-- the constructors `C : ∀ā. V̄ -> T⟨ā⟩` of an open datatype T, from the given names (possibly
+-- none, as in a module that only declares the type)
+genOpenCons :: TyScope -> String -> Name -> Int -> [String] -> Gen [(Name,Sig)]
+genOpenCons sc m n k cnames
+  = do nCons <- choose (0,2)
+       forM (take nCons cnames) $ \c ->
+         do nf <- frequency [(1, return 0), (3, return 1), (2, return 2)]
+            fs <- replicateM nf (genVType sc False 1)
+            return (newQualified m c, SigCon [0 .. k-1] fs n)
+
 -- `data T value := ...`, which only C generation reads
 genValueType :: TyScope -> Name -> [String] -> Gen TypeDef
 genValueType sc n cnames
@@ -191,14 +238,14 @@ genValueType sc n cnames
 
 genFunSig :: GEnv -> Gen Sig
 genFunSig env
-  = do k <- frequency [(4, return 0), (2, return 1), (1, return 2)]
-       let sc = scopeOf env [0 .. k-1]
+  = do tvs <- genSigTVars (frequency [(4, return 0), (2, return 1), (1, return 2)])
+       let sc = scopeOf env tvs
        n <- choose (0,3)
        ps <- replicateM n ((,) <$> frequency [(4, return Owned), (1, return Borrowed)] <*> genVType sc True 2)
        r <- genVType sc True 2
        fip <- frequency [ (6, return (NoFip False)), (1, return (NoFip True))
                         , (1, Fip <$> genAlloc), (1, Fbip <$> genAlloc <*> arbitrary) ]
-       return (SigFun [0 .. k-1] ps Owned r fip)
+       return (SigFun tvs ps Owned r fip)
   where
     -- no unique parameters or results: the input check does not check them (only `Owned` and
     -- `Borrowed` signatures are supported in input programs)
@@ -206,8 +253,15 @@ genFunSig env
 
 genValSig :: GEnv -> Gen Sig
 genValSig env
-  = do k <- frequency [(3, return 0), (1, return 1)]
-       SigVal [0 .. k-1] <$> genVType (scopeOf env [0 .. k-1]) True 2
+  = do tvs <- genSigTVars (frequency [(3, return 0), (1, return 1)])
+       SigVal tvs <$> genVType (scopeOf env tvs) True 2
+
+-- the type parameters of a signature: of kind `*`, then sometimes one of kind `* -> *`
+genSigTVars :: Gen Int -> Gen [TVar]
+genSigTVars count
+  = do k <- count
+       h <- frequency [(5, return 0), (1, return 1)]
+       return ([0 .. k-1] ++ take h [50 ..])
 
 -- the C metadata of an external
 genExtern :: String -> Sig -> Gen Extern

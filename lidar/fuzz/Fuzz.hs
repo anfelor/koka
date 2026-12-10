@@ -18,7 +18,8 @@
     the program, up to the annotations that the printer omits; and `Annotate` restores them;
   - `roundtrip-lowered`: the same for the lowered programs, which contain the forms that only
     passes produce;
-  - `lower`: a program that `checkTypes` accepts lowers without errors.
+  - `lower`: a program that `checkTypes` accepts lowers without errors;
+  - `mutate`: so does a mutant of a generated program that `checkTypes` accepts (`Mutate`).
 
   QuickCheck shrinks a counterexample with `Shrink`, possibly to one that fails differently.
   `--sample` prints N generated programs instead, `--check FILE` checks and lowers a
@@ -50,11 +51,12 @@ import Data.Functor.Const( Const(..) )
 import Erase( eraseProgram )
 import Gen.Expr( genProgram )
 import Shrink( shrinkProgram, shrinkWhile )
+import Mutate( mutate )
 
 data Args' = Args'{ aCount :: Int, aSeed :: Maybe Int, aSize :: Int, aProps :: [String], aFiles :: [FilePath], aShrinks :: [FilePath] }
 
 usage :: String
-usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower]... [--sample] [--check FILE]... [--shrink FILE]..."
+usage = "usage: lidar-fuzz [-n N] [--seed S] [--size K] [--property gen|roundtrip|roundtrip-lowered|lower|mutate]... [--sample] [--check FILE]... [--shrink FILE]..."
 
 parseArgs :: [String] -> Either String Args'
 parseArgs = go (Args' 1000 Nothing 30 [] [] [])
@@ -70,7 +72,7 @@ parseArgs = go (Args' 1000 Nothing 30 [] [] [])
           ("--shrink" : f : rest) -> go a{ aShrinks = aShrinks a ++ [f] } rest
           ("--sample" : rest) -> go a{ aProps = "sample" : aProps a } rest
           _ -> Left usage
-    allProps = ["gen", "roundtrip", "roundtrip-lowered", "lower"]
+    allProps = ["gen", "roundtrip", "roundtrip-lowered", "lower", "mutate"]
 
 main :: IO ()
 main
@@ -100,6 +102,7 @@ run a p
           "gen" -> property prop_gen
           "roundtrip" -> property prop_roundTrip
           "roundtrip-lowered" -> property prop_roundTripLowered
+          "mutate" -> property prop_mutate
           _ -> property prop_lower
 
 -- Check a printed program (a counterexample, say): parse and annotate it, then report the
@@ -208,6 +211,29 @@ prop_roundTripLowered (Prog p)
 prop_lower :: Prog -> Property
 prop_lower (Prog p)
   = accepted p ==>
+    within 10000000 $
+    let (_,errs,_) = lowerProgram options p
+    in counterexample (unlines [pass ++ ": " ++ err | (pass,err) <- errs]) (null errs)
+
+-- A mutant that `checkTypes` accepts, with the kinds of its mutations; generation tries a few
+-- mutants of one program, as most are rejected.
+data Mutant = Mutant Program [String]
+
+instance Show Mutant where
+  show (Mutant p ks) = "mutations: " ++ show ks ++ "\n" ++ ppr p
+
+instance Arbitrary Mutant where
+  arbitrary = do p <- genProgram
+                 tries <- vectorOf 20 (mutate p)
+                 return (case [(q,ks) | (q,ks) <- tries, q /= p, accepted q] of
+                           (q,ks) : _ -> Mutant q ks
+                           [] -> Mutant p [])
+  shrink (Mutant p ks) = [Mutant q ks | q <- shrinkProgram p]
+
+prop_mutate :: Mutant -> Property
+prop_mutate (Mutant p ks)
+  = not (null ks) && accepted p ==>
+    tabulate "mutations" ks $
     within 10000000 $
     let (_,errs,_) = lowerProgram options p
     in counterexample (unlines [pass ++ ": " ++ err | (pass,err) <- errs]) (null errs)

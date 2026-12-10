@@ -20,7 +20,7 @@
   a missing alternative makes a variant ill-typed, and the callers keep only the variants that
   `checkTypes` accepts. The type of a new `unreachable` comes from `annotateProgram`.
 -}
-module Shrink( shrinkProgram, shrinkWhile ) where
+module Shrink( shrinkProgram, shrinkWhile, contexts, splits ) where
 
 import qualified Data.Map as M
 import Control.Monad.State( evalState, state )
@@ -84,7 +84,7 @@ fewerAlts e
       CaseV v alts -> [CaseV v as | as <- dropOne alts]
       CaseA z alts def -> [CaseA z as def | as <- dropOne alts] ++ [CaseA z alts Nothing | Just _ <- [def]]
       CaseLit v alts def -> [CaseLit v as def | as <- dropOne alts]
-      CaseOpen z alts def -> [CaseOpen z as def | as <- dropOne alts]
+      CaseOpen z alts def -> [CaseOpen z as def | as <- dropOne alts, not (null as)]  -- else it prints as `case-lit`
       _ -> []
   where dropOne xs = [before ++ after | (before, _ : after) <- splits xs]
 
