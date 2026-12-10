@@ -266,8 +266,8 @@ roundTrip p
                       (if normal p == normal q' then property True else same "annotated /= program" (show p) (show q'))
       where (q',msgs) = annotateProgram q
 
--- the program for `Eq`, with each `NaN` replaced by 0 (`NaN /= NaN`) and the bound type
--- variables of `Ptr` annotations renamed to negative numbers (`Annotate` chooses fresh ones)
+-- The printer spells every NaN alike, and Annotate chooses fresh bound type
+-- variables for Ptr annotations. Canonicalise both for the round-trip comparison.
 normal :: Program -> Program
 normal prog = prog{ progDefs = map def (progDefs prog) }
   where
@@ -286,7 +286,7 @@ normal prog = prog{ progDefs = map def (progDefs prog) }
               Lam ps r e -> Lam ps r (goE e)
               _ -> mapA id goA goV a
     lit l = case l of
-              LitFloat x | isNaN x -> LitFloat 0
+              LitFloat x | isNaN x -> LitFloat (0/0)
               _ -> l
 
 -- two strings are the same, or the context of their first difference

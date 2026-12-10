@@ -135,6 +135,7 @@ module Lidar.Syntax where
 
 import qualified Data.Map as M
 import Data.List( intercalate )
+import GHC.Float( castDoubleToWord64 )
 import Lidar.Name
 
 -- Types. Type variables range over boxed types: a value at type `a` has the unboxed type `a*`.
@@ -346,7 +347,24 @@ data Lit = LitSmallInt Integer
          | LitInt IntType Integer
          | LitChar Char
          | LitFloat Double
-         deriving (Eq,Ord,Show)
+         deriving (Show)
+
+-- IR comparisons are structural: a NaN must equal itself, and the two signed
+-- zeros must remain distinct when a pass compares expressions for substitution.
+instance Eq Lit where
+  x == y = compare x y == EQ
+
+instance Ord Lit where
+  compare (LitSmallInt x) (LitSmallInt y) = compare x y
+  compare LitSmallInt{} _ = LT
+  compare _ LitSmallInt{} = GT
+  compare (LitInt t x) (LitInt u y) = compare (t,x) (u,y)
+  compare LitInt{} _ = LT
+  compare _ LitInt{} = GT
+  compare (LitChar x) (LitChar y) = compare x y
+  compare LitChar{} _ = LT
+  compare _ LitChar{} = GT
+  compare (LitFloat x) (LitFloat y) = compare (castDoubleToWord64 x) (castDoubleToWord64 y)
 
 -- Constants: the literals that allocate, a big integer (not `isSmallInt`) or a string. A
 -- constant is a fresh block of a builtin abstract type, `type(c)` (`Query.constType`).
