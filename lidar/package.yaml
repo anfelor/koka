@@ -22,3 +22,18 @@ library:
     - -Wno-x-partial      # as in koka
     - -Wno-name-shadowing
     - -Wno-orphans        # Pretty instances of the IR live in Lidar.Pretty
+
+# The QuickCheck fuzzer of the IR (`fuzz/Fuzz.hs`). It is an executable rather than a test suite,
+# so that `stack test` does not run it: `stack run lidar-fuzz -- --help`.
+executables:
+  lidar-fuzz:
+    main: Fuzz.hs
+    source-dirs: fuzz
+    ghc-options:
+      - -O1
+      - -Wall
+      - -Wno-x-partial
+      - -Wno-name-shadowing
+    dependencies:
+      - lidar
+      - QuickCheck

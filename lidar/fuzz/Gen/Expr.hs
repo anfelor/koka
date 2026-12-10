@@ -1,0 +1,469 @@
+-----------------------------------------------------------------------------
+-- Copyright 2026, Microsoft Research, Daan Leijen, Anton Lorenzen.
+--
+-- This is free software; you can redistribute it and/or modify it under the
+-- terms of the Apache License, Version 2.0. A copy of the License can be
+-- found in the LICENSE file at the root of this distribution.
+-----------------------------------------------------------------------------
+
+{- The type-directed generator of programs in the input fragment (what elaboration emits).
+
+  `genE ctx n W` generates an expression of type W with about n forms, `genVal` and `genAVal`
+  the values of a type. Each form is an option that may not apply (a value of an abstract type
+  needs a variable of that type); `tryOptions` picks among the options that do. The generator
+  aims for well-typed programs, but `checkTypes` decides (see `Plan/FUZZ-PLAN.md`).
+
+  Binders are fresh roots within a definition (`Paths` renames them), except for the binders of
+  destructurings of variables that name a constructor or field: they carry the step of their
+  form (`Traversal.injAStep`, `projStep`, `injVStep`), as elaboration gives them.
+-}
+module Gen.Expr( genProgram, genProgramWith ) where
+
+import qualified Data.Map as M
+import qualified Data.Set as S
+import Control.Monad( replicateM, forM )
+import Control.Monad.State( StateT, evalStateT, get, put, gets, modify, lift )
+import Data.List( sortOn )
+import Test.QuickCheck hiding ( Fun )
+import Lidar.Name
+import Lidar.Syntax
+import Lidar.Types( alphaEq, inst, forallA )
+import Lidar.Env( Env(..), dataBody )
+import Gen.Names
+import Gen.Env
+
+-- a variable in scope: its path, type, and the labels of the datatype that its sum comes from
+data Bound = Bound Path Ty (Maybe [ConLabel])
+
+data Ctx = Ctx{ cEnv :: GEnv
+              , cVars :: [Bound]
+              , cTVars :: [TVar]
+              , cJoins :: [(Name,[VType])]    -- the join points that a jump may reach (in tail position)
+              , cGlobs :: [Name] }            -- the global values that `let glob` may read
+
+-- the root stems bound so far in the definition, and a counter for fresh names
+data GS = GS{ gsUsed :: S.Set String, gsNext :: Int }
+
+type G = StateT GS Gen
+
+g :: Gen a -> G a
+g = lift
+
+lidarEnv :: GEnv -> Env
+lidarEnv env = Env (geTypes env) (geSigs env) (geExterns env)
+
+scope :: Ctx -> TyScope
+scope ctx = scopeOf (cEnv ctx) (cTVars ctx)
+
+bind :: Path -> Ty -> Ctx -> Ctx
+bind x t ctx = ctx{ cVars = Bound x t Nothing : cVars ctx }
+
+bindL :: Path -> Ty -> Maybe [ConLabel] -> Ctx -> Ctx
+bindL x t ls ctx = ctx{ cVars = Bound x t ls : cVars ctx }
+
+noJoins :: Ctx -> Ctx
+noJoins ctx = ctx{ cJoins = [] }
+
+next :: G Int
+next = do st <- get
+          put st{ gsNext = gsNext st + 1 }
+          return (gsNext st)
+
+-- a fresh root name, from the pool if it is unused in the definition
+freshName :: G Name
+freshName
+  = do s <- g (genStem stems)
+       used <- gets gsUsed
+       s' <- if S.member s used then (\i -> s ++ show i) <$> next else return s
+       modify (\st -> st{ gsUsed = S.insert s' (gsUsed st) })
+       q <- g (frequency [(8, return ""), (1, elements localQuals)])
+       return (newLocallyQualified "" q s')
+
+freshRoot :: G Path
+freshRoot = root <$> freshName
+
+-- a binder that carries the step of its destructuring
+freshStep :: Step -> G Path
+freshStep s = (\x -> Path x [s]) <$> freshName
+
+freshTVar :: G TVar
+freshTVar = (+ 500) <$> next
+
+-- Pick among weighted options until one applies.
+tryOptions :: [(Int, G (Maybe a))] -> G (Maybe a)
+tryOptions opts
+  = case [o | o@(w,_) <- opts, w > 0] of
+      [] -> return Nothing
+      live -> do i <- g (frequency [(w, return i) | (i,(w,_)) <- zip [0 :: Int ..] live])
+                 r <- snd (live !! i)
+                 case r of
+                   Just _ -> return r
+                   Nothing -> tryOptions (take i live ++ drop (i+1) live)
+
+allJust :: [G (Maybe a)] -> G (Maybe [a])
+allJust = fmap sequence . sequence
+
+--------------------------------------------------------------------------
+-- Programs
+--------------------------------------------------------------------------
+
+genProgram :: Gen Program
+genProgram = genEnv >>= genProgramWith
+
+genProgramWith :: GEnv -> Gen Program
+genProgramWith env
+  = sized $ \size ->
+    do let fuel = 2 + size `div` 2
+           sigOf n = geSigs env M.! n
+           vals = [n | n <- geDefined env, SigVal{} <- [sigOf n]]
+       defs <- forM (geDefined env) $ \n ->
+                 evalStateT (genDef env (takeWhile (/= n) vals) fuel n (sigOf n)) (GS S.empty 0)
+       fhs <- foreignCode
+       fes <- foreignCode
+       fss <- foreignCode
+       return Program{ progName = geModule env, progTypes = geTypes env, progSigs = geSigs env
+                     , progExterns = geExterns env, progForeign = Foreign fhs fes fss, progDefs = defs }
+  where
+    foreignCode = frequency [(4, return []), (1, (:[]) <$> elements ["#include <x.h>", "static int x = \"a\\\"b\";\n", "\t\1234"])]
+
+genDef :: GEnv -> [Name] -> Int -> Name -> Sig -> G Def
+genDef env vals fuel n sig
+  = case sig of
+      SigFun tvs ps q r _
+        -> do xs <- mapM (const freshRoot) ps
+              let ctx = foldr (\(x,(_,t)) -> bind x (V t)) (ctx0 tvs [n' | n' <- M.keys (geSigs env), isVal n']) (zip xs ps)
+              body <- genE ctx fuel r
+              inl <- g (frequency [(4, return InlineAuto), (1, return InlineAlways), (1, return InlineNever)])
+              pa <- g (frequency [(4, return allPasses), (1, DefPasses <$> arbitrary <*> arbitrary)])
+              return (DefFun n tvs [(x,m,t) | (x,(m,t)) <- zip xs ps] q r body inl pa)
+      SigVal tvs t
+        -> do body <- genE (ctx0 tvs vals) fuel t
+              ini <- g (elements [AtLoad, OnDemand])
+              return (DefVal n tvs ini t body)
+      SigCon{} -> error "Gen.Expr.genDef: a constructor"
+  where
+    ctx0 tvs globs = Ctx env [] tvs [] globs
+    isVal n' = case geSigs env M.! n' of
+                 SigVal{} -> True
+                 _ -> False
+
+--------------------------------------------------------------------------
+-- Expressions
+--------------------------------------------------------------------------
+
+genE :: Ctx -> Int -> VType -> G VExpr
+genE ctx n t
+  = do r <- tryOptions (if n <= 0 then leaves else leaves ++ inner)
+       maybe (unreachable ctx t) return r
+  where
+    leaves = [ (6, fmap Ret <$> genVal ctx (min n 3) t)
+             , (if null (cJoins ctx) then 0 else 2, genJump ctx n t)
+             , (1, genCall ctx 0 t) ]
+    n1 = n `div` 3
+    n2 = n - 1 - n1
+    inner = [ (5, genLet ctx n1 n2 t)
+            , (4, genCall ctx n2 t)
+            , (2, genApp ctx n2 t)
+            , (8, genDestructVar ctx (n-1) t)
+            , (2, genDestructVal ctx (n-1) t)
+            , (2, genJoin ctx n1 n2 t)
+            , (2, genGen ctx (n-1) t)
+            , (1, Just . Exceptional <$> genE (noJoins ctx) (n-1) t)
+            , (1, genLetGlob ctx (n-1) t)
+            , (1, Just <$> unreachable ctx t) ]
+
+unreachable :: Ctx -> VType -> G VExpr
+unreachable _ t
+  = do msg <- g (frequency [(3, return Nothing), (1, Just <$> elements ["impossible", "a \"quoted\"\n\tmessage", "\955 \1234", ""])])
+       return (Unreachable msg t)
+
+-- a type for a binder: of a variable in scope, the result, or a new one
+genBinderType :: Ctx -> VType -> G VType
+genBinderType ctx t
+  = g (frequency ([ (4, genVType (scope ctx) True 1), (1, return t) ]
+                  ++ [ (3, elements vs) | let vs = [v | Bound _ (V v) _ <- cVars ctx], not (null vs) ]))
+
+genLet :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
+genLet ctx n1 n2 t
+  = do u <- genBinderType ctx t
+       e1 <- genE (noJoins ctx) n1 u
+       x <- freshRoot
+       Just . Let x u e1 <$> genE (bind x (V u) ctx) n2 t
+
+-- bind the result of e at type u, or return it if u is the result type
+bindResult :: Ctx -> Int -> VType -> VType -> VExpr -> G VExpr
+bindResult ctx n t u e
+  = do tail' <- g (frequency [(3, return True), (1, return False)])
+       if tail' && alphaEq t u
+         then return e
+         else do x <- freshRoot
+                 Let x u e <$> genE (bind x (V u) ctx) n t
+
+genCall :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genCall ctx n t
+  = case [(f,tvs,ps,r) | (f,SigFun tvs ps _ r _) <- M.toList (geSigs (cEnv ctx))] of
+      [] -> return Nothing
+      fs -> do (f,tvs,ps,r) <- g (elements fs)
+               tys <- g (replicateM (length tvs) (genAType (scope ctx) 1))
+               margs <- allJust [genVal ctx (argFuel n) (inst tvs tys p) | (_,p) <- ps]
+               let u = inst tvs tys r
+               case margs of
+                 Just args | n > 0 -> Just <$> bindResult ctx n t u (Call f tys args)
+                           | alphaEq t u -> return (Just (Call f tys args))
+                 _ -> return Nothing
+
+genApp :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genApp ctx n t
+  = case [(x,ps,r) | Bound x (A (AFun ps r)) _ <- cVars ctx] of
+      [] -> return Nothing
+      cs -> do (x,ps,r) <- g (elements cs)
+               margs <- allJust [genVal ctx (argFuel n) p | (_,p) <- ps]
+               case margs of
+                 Just args -> Just <$> bindResult ctx n t r (App x args)
+                 Nothing -> return Nothing
+
+genJump :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genJump ctx n _
+  = case cJoins ctx of
+      [] -> return Nothing
+      js -> do (j,ps) <- g (elements js)
+               fmap (Jump j []) <$> allJust [genVal ctx (argFuel n) p | p <- ps]
+
+-- The fuel of arguments: a lambda among them has a body of less fuel than the expression.
+argFuel :: Int -> Int
+argFuel n = max 0 (min 2 n)
+
+genJoin :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
+genJoin ctx n1 n2 t
+  = do j <- freshName
+       k <- g (choose (0,2))
+       ps <- replicateM k (genBinderType ctx t)
+       xs <- replicateM k freshRoot
+       e1 <- genE (foldr (\(x,p) -> bind x (V p)) ctx (zip xs ps)) n1 t
+       e2 <- genE ctx{ cJoins = (j,ps) : cJoins ctx } n2 t
+       return (Just (Join j [] [(x,Owned,p) | (x,p) <- zip xs ps] e1 e2))
+
+genGen :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genGen ctx n t
+  = case t of
+      VPtr (AForall tvs a) -> do tvs' <- mapM (const freshTVar) tvs
+                                 let a' = inst tvs (map AVar tvs') a
+                                 Just . Gen tvs' <$> genE (noJoins ctx){ cTVars = tvs' ++ cTVars ctx } n (VPtr a')
+      _ -> return Nothing
+
+genLetGlob :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genLetGlob ctx n t
+  = case cGlobs ctx of
+      [] -> return Nothing
+      xs -> do y <- g (elements xs)
+               case geSigs (cEnv ctx) M.! y of
+                 SigVal tvs u -> do tys <- g (replicateM (length tvs) (genAType (scope ctx) 1))
+                                    x <- freshRoot
+                                    let u' = inst tvs tys u
+                                    Just . LetGlob x y tys <$> genE (bind x (V u') ctx) n t
+                 _ -> return Nothing
+
+--------------------------------------------------------------------------
+-- Destructuring
+--------------------------------------------------------------------------
+
+-- destructure a variable in scope
+genDestructVar :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genDestructVar ctx n t
+  = case cVars ctx of
+      [] -> return Nothing
+      vs -> tryOptions [(weight i b, destruct ctx n t b) | (i,b) <- zip [0 :: Int ..] vs]
+  where
+    -- recent variables first, and boxed ones, which only a destructuring can use
+    weight i (Bound _ ty _) = (if i < 2 then 3 else 1) * (case ty of { A _ -> 4; V _ -> 1 })
+
+-- destructure a value of a new type
+genDestructVal :: Ctx -> Int -> VType -> G (Maybe VExpr)
+genDestructVal ctx n t
+  = do u <- g (genVType (scope ctx) True 2)
+       mv <- genVal ctx 2 u
+       untyped <- g (frequency [(3, return False), (1, return True)])
+       case mv of
+         Just v | untyped || typed v -> destructV ctx n t Nothing v u
+         _ -> return Nothing
+  where
+    -- whether the type of a value follows from it (`Annotate.synthV`): the printer omits the
+    -- annotations of injections, packs and `null`, so a scrutinee with them has no type in the
+    -- printed program
+    typed v = case v of
+                Var _ -> True
+                UnitV -> True
+                Lit _ -> True
+                Tuple vs -> all typed vs
+                Ptr _ a -> typedA a
+                TyApp w _ -> typed w
+                Some w -> typed w
+                Up _ -> True
+                _ -> False
+    typedA a = case a of
+                 Fun _ -> True
+                 UnitA -> True
+                 Constant _ -> True
+                 Box w -> typed w
+                 Scalar w -> typed w
+                 Lam{} -> True
+                 _ -> False
+
+destruct :: Ctx -> Int -> VType -> Bound -> G (Maybe VExpr)
+destruct ctx n t (Bound z ty ls)
+  = case ty of
+      V u -> destructV ctx n t (Just z) (Var z) u
+      A a -> destructA ctx n t z ls a
+
+-- binders: with the step of their form if the scrutinee is a variable
+binder :: Maybe Path -> Step -> G Path
+binder z s = maybe freshRoot (const (freshStep s)) z
+
+destructV :: Ctx -> Int -> VType -> Maybe Path -> VVal -> VType -> G (Maybe VExpr)
+destructV ctx n t z v u
+  = case u of
+      VProd fs -> do i <- g (choose (0, length fs - 1))
+                     let (f,ti) = fs !! i
+                     x <- binder z (SField i f)
+                     Just . Proj v i x <$> genE (bind x (V ti) ctx) n t
+      VSum ts -> do alts <- forM (zip [0..] ts) $ \(i,(c,ti)) ->
+                              do x <- binder z (SInjV i c)
+                                 e <- genE (bind x (V ti) ctx) (share (length ts)) t
+                                 return (i,x,e)
+                    Just . CaseV v <$> g (shuffle alts)
+      VPtr a | usable a -> do x <- freshRoot
+                              Just . Deref v x <$> genE (bind x (A a) ctx) n t
+      VRaw r -> do k <- g (choose (0,3))
+                   ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
+                   alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
+                   Just . CaseLit v alts <$> genE ctx (share (k+1)) t
+      VExists bs b -> do tvs <- mapM (const freshTVar) bs
+                         x <- freshRoot
+                         let b' = inst bs (map AVar tvs) b
+                         Just . Unpack v tvs x <$> genE (bind x (V b') ctx){ cTVars = tvs ++ cTVars ctx } n t
+      VOrNull b -> do x <- freshRoot
+                      e1 <- genE ctx (share 2) t
+                      e2 <- genE (bind x (V b) ctx) (share 2) t
+                      return (Just (IsNull v e1 (x,e2)))
+      _ -> return Nothing
+  where
+    -- a boxed operand that a destructuring or an application can use
+    usable a = case a of
+                 ABox _ -> True
+                 AScalar _ -> True
+                 ASum _ -> True
+                 AFun _ _ -> True
+                 ACon _ _ -> either (const False) (const True) (dataBody (lidarEnv (cEnv ctx)) a)
+                 _ -> False
+    share k = n `div` k
+    dedup = foldr (\l ls -> if any (sameLit l) ls then ls else l : ls) []
+    sameLit a b = show a == show b
+
+destructA :: Ctx -> Int -> VType -> Path -> Maybe [ConLabel] -> AType -> G (Maybe VExpr)
+destructA ctx n t z ls a
+  = case a of
+      ABox u -> do x <- freshRoot
+                   Just . Unbox z x <$> genE (bind x (V u) ctx) n t
+      AScalar r -> do x <- freshRoot
+                      Just . Unscalar z x <$> genE (bind x (V (VRaw r)) ctx) n t
+      ACon tn _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a
+        -> do x <- freshRoot
+              let labels = tdefLabels <$> M.lookup tn (geTypes (cEnv ctx))
+              Just . Unroll z x <$> genE (bindL x (A b) labels ctx) n t
+      ASum ts -> g (frequency [(3, return True), (if length ts > 1 then 1 else 0, return False)]) >>= \isCase ->
+                 if isCase then caseA ts else splitA ts
+      _ -> return Nothing
+  where
+    conOf i = case ls of
+                Just labels | i < length labels -> Con (lblCon (labels !! i))
+                _ -> tagCon i
+    caseA ts = do k <- g (choose (if length ts > 1 then 1 else length ts, length ts))
+                  chosen <- take k <$> g (shuffle ts)
+                  let rest = [(i,ti) | (i,ti) <- ts, i `notElem` map fst chosen]
+                      m = n `div` (k + 1)
+                  alts <- forM chosen $ \(i,ti) ->
+                            do x <- freshStep (SInjA i (conOf i))
+                               e <- genE (bind x (A ti) ctx) m t
+                               return (i,x,e)
+                  def <- if null rest then return Nothing
+                         else do d <- freshRoot
+                                 Just . (,) d <$> genE (bindL d (A (ASum rest)) ls ctx) m t
+                  return (Just (CaseA z alts def))
+    splitA ts = do k <- g (elements (map fst (drop 1 ts)))
+                   let (l,r) = span ((< k) . fst) ts
+                   x <- freshRoot
+                   y <- freshRoot
+                   e1 <- genE (bindL x (A (ASum l)) ls ctx) (n `div` 2) t
+                   e2 <- genE (bindL y (A (ASum r)) ls ctx) (n `div` 2) t
+                   return (Just (SplitA z k (x,e1) (y,e2)))
+
+--------------------------------------------------------------------------
+-- Values
+--------------------------------------------------------------------------
+
+-- a literal of a raw type (`float32` has none)
+genLit :: Raw -> Gen (Maybe Lit)
+genLit r
+  = case r of
+      RInt it -> let (lo,hi) = intRange it
+                 in Just . LitInt it <$> oneof [elements [lo, hi, 0, max (-1) lo], choose (lo,hi)]
+      RChar -> Just . LitChar <$> oneof [elements "a\n\t\\'\"\0\DEL\1234\128512", arbitrary]
+      RFloat64 -> Just . LitFloat <$> oneof [elements [0, -0.0, 1/0, -1/0, 0/0, 1.5e-300, 1e22, 0.1], arbitrary]
+      RFloat32 -> return Nothing
+
+genString :: Gen String
+genString = oneof [elements ["", "abc", "a\"b\\c\n", "\0\1\DEL", "\955\128512", "\1234\&5", "\SOH"], arbitrary]
+
+genVal :: Ctx -> Int -> VType -> G (Maybe VVal)
+genVal ctx n t
+  = tryOptions ((3, var) : structural)
+  where
+    var = case [Var x | Bound x (V u) _ <- cVars ctx, alphaEq t u] of
+            [] -> return Nothing
+            vs -> Just <$> g (elements vs)
+    deeper = n > 0
+    structural
+      = case t of
+          VUnit -> [(1, return (Just UnitV))]
+          VRaw r -> [(1, fmap Lit <$> g (genLit r))]
+          VPtr (APrim PInt) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))
+                               ,(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)]))]
+          VPtr (APrim PString) -> [(1, Just . stringLit <$> g genString)]
+          VPtr a -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | deeper || cheap a]
+          VSum ts -> [(1, tryOptions [(1, fmap (Inj i t) <$> genVal ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
+          VProd fs -> [(1, fmap Tuple <$> allJust [genVal ctx (n-1) ti | (_,ti) <- fs]) | deeper]
+          VExists bs b -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
+                                  fmap (Pack t tys) <$> genVal ctx (n-1) (inst bs tys b)) | deeper]
+          VOrNull b -> [(1, return (Just (Null b))), (2, fmap Some <$> genVal ctx n b)]
+          _ -> []
+    -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
+    annot a v = case v of
+                  Fun f | SigFun tvs ps _ r _ <- geSigs (cEnv ctx) M.! f -> forallA tvs (AFun ps r)
+                  _ -> a
+    cheap a = case a of
+                AFun _ _ -> True
+                AForall _ _ -> True
+                AUnit -> True
+                _ -> False
+
+genAVal :: Ctx -> Int -> AType -> G (Maybe AVal)
+genAVal ctx n a
+  = case a of
+      AUnit -> return (Just UnitA)
+      ABox u -> fmap Box <$> genVal ctx n u
+      AScalar r -> fmap Scalar <$> genVal ctx n (VRaw r)
+      ASum ts -> tryOptions [(1, fmap (InjA i a) <$> genAVal ctx (n-1) ti) | (i,ti) <- ts]
+      ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Roll a) <$> genAVal ctx n b
+      APrim PInt -> return (Just (Constant (ConstInt (2^(64::Int)))))
+      APrim PString -> Just . Constant . ConstString <$> g genString
+      AFun ps r -> tryOptions ((1, funs) : [(2, lam ps r) | n >= 0])
+      AForall _ _ -> funs
+      _ -> return Nothing
+  where
+    funs = case [Fun f | (f, SigFun tvs ps _ r _) <- M.toList (geSigs (cEnv ctx)), alphaEq a (forallA tvs (AFun ps r))] of
+             [] -> return Nothing
+             fs -> Just <$> g (elements fs)
+    lam ps r = do xs <- mapM (const freshRoot) ps
+                  let ctx' = foldr (\(x,(_,p)) -> bind x (V p)) (noJoins ctx) (zip xs ps)
+                  e <- genE ctx' (n `div` 2) r
+                  return (Just (Lam [(x,m,p) | (x,(m,p)) <- zip xs ps] r e))
