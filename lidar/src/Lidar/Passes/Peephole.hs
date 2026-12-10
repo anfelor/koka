@@ -9,31 +9,35 @@
 -- whose binder is not used.
 module Lidar.Passes.Peephole( peepholeProgram ) where
 
+import qualified Data.Set as S
 import Lidar.Syntax
-import Lidar.Passes.Common( defGamma, typedChildren, NameSupply, freshFor, freshPathFrom, perBody )
-import Lidar.Traversal( fvE, within )
+import Lidar.Passes.Common( defGamma, descendTyped, NameSupply, freshFor, freshPathFrom, perBody )
+import Lidar.Traversal( fvA, fvE, lamsV, usedIn )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, state )
-import Lidar.Query( Gamma, inferV )
+import Lidar.Query( Gamma, inferV, lamGamma )
 
-type H a = M (Env,Gamma) NameSupply a
+type H a = M Env NameSupply a
 
 peepholeProgram :: Program -> (Program,[String])
-peepholeProgram prog = perBody (\d -> evalM (expr (defBody d)) (envOf prog,defGamma d) (freshFor d)) prog
+peepholeProgram prog = perBody (\d -> evalM (expr S.empty (defGamma d) (defBody d)) (envOf prog) (freshFor d)) prog
 
-expr :: VExpr -> H VExpr
-expr e
+expr :: S.Set Path -> Gamma -> VExpr -> H VExpr
+expr captures g e
   | Just (v,mk) <- hoistDeep e = do
-      (env,g) <- ask
+      env <- ask
       t <- liftE (inferV env g v)
       x <- state (freshPathFrom "hoist")
-      expr (Let x t (Ret v) (mk (Var x)))
-  -- a later pass may remove every use (DropSpec removes the drop of a field that reuse overwrites)
-  | Just (x,b) <- projection e, not (any (`within` x) (fvE b)) = expr b
-  | otherwise = typedChildren expr e
-
-projection :: VExpr -> Maybe (Path,VExpr)
-projection (Proj _ _ x b) = Just (x,b)
-projection _ = Nothing
+      expr captures g (Let x t (Ret v) (mk (Var x)))
+  | otherwise = do
+      env <- ask
+      e' <- descendTyped env g (lamsV lam) (expr captures) e
+      return $ case e' of
+        -- Removing the last use of a capture changes what closure creation consumes.
+        Proj (Var y) _ x b | let free = fvE b, not (usedIn x free)
+                           , S.notMember y captures || S.member y free -> b
+        _ -> e'
+  where
+    lam ps r b = expr (fvA (Lam ps r b)) (lamGamma ps b g) b
 
 -- bind deeply nested values first (C compilers limit the nesting of brackets)
 hoistDeep :: VExpr -> Maybe (VVal, VVal -> VExpr)
