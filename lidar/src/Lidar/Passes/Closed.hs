@@ -61,7 +61,7 @@ import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV,
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM )
 import Lidar.Query( Gamma )
-import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf )
+import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf, tvarsV )
 
 -- | Extract the closed ground values and calls of the functions of a program that do not opt
 -- out of it, given the functions whose calls the client folds and those whose calls it can
@@ -135,7 +135,6 @@ closedLets :: Sigs -> (Name -> Bool) -> (Name -> Bool) -> S.Set Name -> VExpr ->
 closedLets sigs foldable extractable group body = (grounds,drops)
   where
     (grounds,drops,_) = foldl add (M.empty,M.empty,S.empty) (zip [0..] (lets body))
-    closedCall g tys = extractable g && not (S.member g group) && all (null . ftv) tys
     -- the closed lets so far, their drops, and those that refer to the recursive group
     add (gs,ds,recs) (i,(x,t,e1))
       = let ground v = closedV (M.keysSet gs) v
@@ -146,7 +145,8 @@ closedLets sigs foldable extractable group body = (grounds,drops)
              Left _ -> (gs,ds,recs)
              Right (Ret v) | ground v -> (M.insert x (t,GValue v,i) gs,ds,mark [v])
              Right e | Just (g,tys,vs,zs) <- callThenDrops e, all ground vs && all (`M.member` gs) zs
-                     , foldable g || (closedCall g tys && not (any refers vs))
+                     , all (null . ftv) tys
+                     , foldable g || (readable extractable group g && not (any refers vs))
                  -> (M.insert x (t,GCall g tys vs,i) gs, M.insert x zs ds, mark vs)
              Right _ -> (gs,ds,recs)
     lets e = case e of
@@ -178,8 +178,9 @@ readable extractable group g = extractable g && not (S.member g group)
 
 -- | Whether a value is closed, given the closed lets in scope: it is ground
 -- (`Lidar.Ground.groundV`), except that it may build closures whose captures are closed lets.
+-- Its annotations and witnesses must also be closed in the scope of the new global.
 closedV :: S.Set Path -> VVal -> Bool
-closedV bound = cv
+closedV bound v = cv v && null (tvarsV S.empty v)
   where
     cv val = case val of
                Var x -> S.member x bound
