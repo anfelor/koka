@@ -78,6 +78,7 @@ mapCredits :: (Fill -> Fill) -> (Maybe Contents -> Maybe Contents) -> VType -> V
 mapCredits f g t = case t of
   VReuse fl n p -> VReuse (f fl) n (g p)
   VCtx fl a b -> VCtx (f fl) a b
+  VOrNull b -> VOrNull (mapCredits f g b)
   VProd fs -> VProd [(l,mapCredits f g s) | (l,s) <- fs]
   VSum ts -> VSum [(c,mapCredits f g t) | (c,t) <- ts]
   VExists vs b -> VExists vs (mapCredits f g b)
