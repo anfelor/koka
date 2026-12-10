@@ -37,7 +37,7 @@ module Lidar.Passes.LiftLams( liftLamsProgram ) where
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad.State( State, runState, state )
-import Data.List( nub )
+import Data.List( mapAccumL, nub )
 import Data.Maybe( fromMaybe )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
@@ -51,7 +51,9 @@ liftLamsProgram prog
   = prog{ progSigs = M.union (progSigs prog) (M.fromList [(defName d, sigOf d fip) | (d,fip) <- lifted])
         , progDefs = concat [ds ++ [d] | (d,ds) <- results] }
   where
-    results = map (liftDef (progSigs prog)) (progDefs prog)
+    (_,results) = mapAccumL liftOne (M.keysSet (progSigs prog)) (progDefs prog)
+    liftOne used d = let result@(_,ds) = liftDef (progSigs prog) used d
+                     in (S.union used (S.fromList (map defName ds)), result)
     lifted = [(d, lambdaFip (fipOf (progSigs prog) (defName f))) | (f,ds) <- results, d <- ds]
     sigOf d = SigFun (defParams d) [(m,t) | (_,m,t) <- defArgs d] (defResMode d) (defRes d)
 
@@ -65,8 +67,8 @@ lambdaFip fip
       NoFip t  -> NoFip t
 
 -- a definition with its lambdas lifted, and the functions of those lambdas
-liftDef :: Sigs -> Def -> (Def,[Def])
-liftDef sigs def
+liftDef :: Sigs -> S.Set Name -> Def -> (Def,[Def])
+liftDef sigs used def
   = let (body,(_,lifted,_)) = runState (liftE (defBody def)) (1,[],freshFor def)
     in (def{ defBody = body }, reverse lifted)
   where
@@ -122,8 +124,12 @@ liftDef sigs def
 
     define :: [TVar] -> [(Path,Mode,VType)] -> VType -> VExpr -> State (Int,[Def],NameSupply) Name
     define tvs ps r e
-      = state (\(n,ds,ns) -> let g = makeHiddenName ("lam" ++ show n) (defName def)
-                             in (g, (n+1, DefFun g tvs ps Owned r e InlineAuto (passesOf def) : ds, ns)))
+      = state (\(n,ds,ns) -> let (g,next) = freshLam n
+                             in (g, (next, DefFun g tvs ps Owned r e InlineAuto (passesOf def) : ds, ns)))
+
+    -- Hidden and ordinary names can have the same stem after adding the lambda prefix.
+    freshLam n = let g = makeHiddenName ("lam" ++ show n) (defName def)
+                 in if S.member g used then freshLam (n+1) else (g,n+1)
 
     -- the calls through x of the known function h, as direct calls
     directCalls :: Path -> Known -> VExpr -> State (Int,[Def],NameSupply) VExpr
