@@ -357,6 +357,7 @@ noUse = Use M.empty M.empty S.empty S.empty False
 
 -- `u1` is evaluated before `u2`
 andThen :: Use -> Use -> L Use
+andThen u1 _ | uDiverges u1 = return u1
 andThen u1 u2
   = do forM_ (S.toList (uUnique u2)) $ \p ->
          when (any (`S.member` uBorrowed u1) (p : prefixes p))
@@ -364,7 +365,7 @@ andThen u1 u2
        tr <- get
        return (Use (plus tr (uNet u1) (uNet u2)) (peak tr)
                    (S.union (uBorrowed u1) (uBorrowed u2)) (S.union (uUnique u1) (uUnique u2))
-                   (uDiverges u1 || uDiverges u2))
+                   (uDiverges u2))
   where
     -- The references needed before `u1` (`max p1 (n1 + p2)` at each variable) only change
     -- where the smaller side has counts. Where `u2` has none, they are those of `u1`, as no
