@@ -56,6 +56,7 @@ import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
 import Lidar.Types( Types(..), atAny, holdsToken, inst, prodV )
 import Lidar.Build( prodVal )
+import Lidar.Layout( checkLayout, layout )
 import Lidar.Traversal( child, descendE, fieldsAt, jumps )
 import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
@@ -73,7 +74,9 @@ tailRecProgram prog
     groups = [ds | CyclicSCC scc@(_:_:_) <- stronglyConnComp [(d,defName d,mutualCalls sigs funs d) | d <- M.elems funs]
                  , let ds = [d | d <- progDefs prog, defName d `elem` map defName scc]   -- in program order
                        tvs = concatMap defParams ds
-                 , length tvs == length (nub tvs), length (nub [m | d <- ds, p@(_,m,_) <- defArgs d, packs p]) <= 1]
+                 , length tvs == length (nub tvs), length (nub [m | d <- ds, p@(_,m,_) <- defArgs d, packs p]) <= 1
+                 -- Packing individually valid arguments can put raw fields between scanned words.
+                 , all (null . checkLayout . layout . packedType . defArgs) ds]
     mutuals = map mutual groups
     workers = M.fromList [(defName (head vs),w) | (w,vs) <- mutuals]
     wrappers = M.fromList [(defName v,v) | (_,vs) <- mutuals, v <- vs]
@@ -119,6 +122,9 @@ sharesLoops d
 -- are parameters of the worker of their own
 packs :: (Path,Mode,VType) -> Bool
 packs (_,m,t) = m /= Borrowed && not (holdsToken t)
+
+packedType :: [(Path,Mode,VType)] -> VType
+packedType args = prodV [t | p@(_,_,t) <- args, packs p]
 
 -- the types that the functions of a worker's group share up to a renaming: the result and the
 -- parameters that the worker takes as its own
@@ -187,7 +193,7 @@ mutual ds
     (css,bodies) = foldr (\(d,j) (cs,bs) -> let (c,bs') = restrict j (others d) bs in (c:cs,bs'))
                          ([],[tailJumps targets body | (_,body) <- renamed]) (zip ds js)
     points = [JoinDef j c ps body | (j,c,(ps,_),body) <- zip4 js css renamed bodies]
-    sumT = VSum [(tagCon i,prodV [t | x@(_,_,t) <- joinParams p, packs x]) | (i,p) <- zip [0..] points]
+    sumT = VSum [(tagCon i,packedType (joinParams p)) | (i,p) <- zip [0..] points]
     -- the entry of an alternative: its fields and the worker's own parameters are the arguments
     enter i j p
       = let y = child s (SInjV i (tagCon i))
