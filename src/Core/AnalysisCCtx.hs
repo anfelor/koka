@@ -14,7 +14,7 @@ module Core.AnalysisCCtx( analyzeCCtx,
                           makeCCtxPrim,
                           makeCCtxEmpty,
                           makeCCtxHole,
-                          isHole,
+                          isHole, isCCtxEmpty,
                           -- makeCCtxCreate,
                           -- makeCCtxSetContextPath,
                           makeFieldAddrOf
@@ -164,6 +164,11 @@ isHole (App (TypeApp (Var (TName hname htp) _) _targs) []) = (hname == nameCCtxH
 isHole (App (App (TypeApp (Var open _) [effFrom,effTo,tpFrom,tpTo]) [TypeApp (Var hname _) _]) [])
   = (getName open == nameEffectOpen) && (getName hname == nameCCtxHoleCreate)
 isHole _ = False
+
+-- The empty context, a constant that can be duplicated.
+isCCtxEmpty :: Expr -> Bool
+isCCtxEmpty (App (TypeApp (Var cempty _) _) []) = (getName cempty == nameCCtxEmpty)
+isCCtxEmpty _ = False
 
 -- A primitive of `std/core/types` applied to type and value arguments. The type scheme is
 -- taken from its declaration (so `--checkcore` checks the use against the declaration).

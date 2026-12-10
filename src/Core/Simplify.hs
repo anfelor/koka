@@ -24,7 +24,7 @@ import Common.NamePrim( nameEffectOpen, nameToAny, nameReturn, nameOptionalNone
                        , nameBind, nameEvvIndex, nameClauseTailNoOp, isClauseTailName
                        , nameBox, nameUnbox, nameAssert
                        , nameAnd, nameOr, isNameTuple
-                       , nameCCtxCompose, nameCCtxComposeExtend, nameCCtxEmpty )
+                       , nameCCtxCompose, nameCCtxComposeExtend, nameCCtxEmpty, nameCCtxApply )
 
 import Common.Unique
 import Type.Type
@@ -35,6 +35,7 @@ import Core.Core
 import Core.Pretty
 import Core.CoreVar
 import Core.Uniquefy( uniquefyExpr, uniquefyExprWith )
+import Core.AnalysisCCtx( isCCtxEmpty )
 import qualified Common.NameMap as M
 import qualified Data.Set as S
 
@@ -136,8 +137,8 @@ topDown (Let dgs body)
             -> -- trace ("don't simplify recursive lets: " ++ show (map defName defs)) $
                topDownLet sub1 (sdg:acc) dgs body -- don't inline recursive ones
 
-          DefNonRec def@(Def{defName=x,defType=tp,defExpr=se})  | not (isTotal se)
-            -> -- cannot inline effectful expressions
+          DefNonRec def@(Def{defName=x,defType=tp,defExpr=se})  | not (isTotal se || isCCtxEmpty se)
+            -> -- cannot inline effectful expressions (the empty context is a constant)
                topDownLet sub1 (sdg:acc) dgs body
           DefNonRec def@(Def{defName=x,defType=tp,defExpr=se})  -- isTotal se
              -> -- trace ("simplify let: " ++ show x ++ " = " ++ show se) $
@@ -396,6 +397,10 @@ bottomUp (App (TypeApp (Var ctxcomp _) _) [ctx1, App (TypeApp (Var cempty _) _) 
 
 bottomUp (App (TypeApp (Var ctxcomp _) _) [App (TypeApp (Var cempty _) _) [],ctx2]) | getName ctxcomp == nameCCtxCompose && getName cempty == nameCCtxEmpty
   = ctx2
+
+-- context application: ctx _ ++. x == x
+bottomUp (App (TypeApp (Var ctxapp _) _) [cempty,x]) | getName ctxapp == nameCCtxApply && isCCtxEmpty cempty
+  = x
 
 
 -- continuation validation
