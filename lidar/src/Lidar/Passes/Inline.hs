@@ -23,8 +23,8 @@
   equal constructor constant. Only variables still in scope are used; enum values carry no ownership. Descriptions
   and the checking rules stay unchanged.
 
-  Bindings that keep a literal dereference named are retained, preserving its operand
-  path without introducing a fresh root, and so are those of values that are duplicated as
+  Bindings that keep the operand of a dereference or cast named are retained when
+  inlining would require a fresh root, and so are those of values that are duplicated as
   a whole (`[dup]` takes a variable). Existentials are not inlined: unpacking a known
   `pack` would substitute its types. Nor is a value that names a persistent variable
   (`[let-glob]`) or one below it: the variable that it is bound to is counted.
@@ -57,9 +57,8 @@ inlineDef def
       DefVal{} -> def{ defType = substVType sub (defType def), defBody = body }
   where
     (allVals,scruts,splitBoxes) = valuesE (defBody def)
-    -- Keep a binding if substituting it would turn a variable dereference into
-    -- a literal dereference: its operand must remain a path, rather than become
-    -- a fresh root. The C compiler can still propagate the literal.
+    -- A dereference or cast of a variable binds a child of its operand path.
+    -- Keep that path when substituting a literal would require a fresh root.
     kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
     -- Taking a box removes its path from scope. Keep separate roots when inlining
     -- would give another binder that same path: it may still be used after the take,
@@ -103,6 +102,7 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
     here = case expr of
              Let x _ (Ret v) _ | structural v -> (M.singleton x v,S.empty,S.empty)
              Deref (Var x) _ _ -> (M.empty,S.singleton x,S.empty)
+             LetCast (Var x) _ _ _ -> (M.empty,S.singleton x,S.empty)
              Dup _ x _ -> (M.empty,S.singleton x,S.empty)
              UnboxRu x _ -> (M.empty,S.empty,S.singleton x)
              Lock x _ -> (M.empty,S.empty,S.singleton x)
