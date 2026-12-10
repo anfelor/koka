@@ -10,7 +10,7 @@
 
   Datatypes and signatures are generated before the definitions, so that definitions can call
   each other (also mutually recursively) and datatypes can refer to each other. Types contain no
-  credits, cells, contexts, tokens, lazy sums or `any` (see `Plan/FUZZ-PLAN.md`), and no `?`
+  credits, cells, contexts, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?`
   inside a heap block.
 -}
 module Gen.Env( GEnv(..), TyScope(..), genEnv, genVType, genAType, genRaw, scopeOf, refTypes ) where
@@ -50,7 +50,7 @@ genRaw = elements allRaws
 genAType :: TyScope -> Int -> Gen AType
 genAType sc d
   = frequency ([ (3, return (APrim PInt)), (1, return (APrim PString)), (1, return AUnit)
-               , (1, AScalar <$> genRaw) ]
+               , (1, AScalar <$> genRaw), (1, return AAny) ]
                ++ [ (4, AVar <$> elements (tsVars sc)) | not (null (tsVars sc)) ]
                ++ [ (4, do (n,k) <- elements (tsCons sc); ACon n <$> replicateM k (genAType sc (d-1))) | d > 0, not (null (tsCons sc)) ]
                ++ [ (2, ABox <$> genVType sc False (d-1)) | d > 0 ]

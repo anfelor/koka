@@ -21,7 +21,7 @@ module Gen.Expr( genProgram, genProgramWith ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Control.Monad( replicateM, forM )
+import Control.Monad( replicateM, forM, mfilter )
 import Control.Monad.State( StateT, evalStateT, get, put, gets, modify, lift )
 import Data.List( sortOn )
 import Test.QuickCheck hiding ( Fun )
@@ -286,20 +286,23 @@ genDestructVal ctx n t
        case mv of
          Just v | untyped || typed v -> destructV ctx n t Nothing v u
          _ -> return Nothing
+
+-- Whether the type of a value follows from it (`Annotate.synthV`): the printer omits the
+-- annotations of injections, packs and `null`, so a scrutinee or an operand of `up` with them
+-- has no type in the printed program.
+typed :: VVal -> Bool
+typed v
+  = case v of
+      Var _ -> True
+      UnitV -> True
+      Lit _ -> True
+      Tuple vs -> all typed vs
+      Ptr _ a -> typedA a
+      TyApp w _ -> typed w
+      Some w -> typed w
+      Up _ -> True
+      _ -> False
   where
-    -- whether the type of a value follows from it (`Annotate.synthV`): the printer omits the
-    -- annotations of injections, packs and `null`, so a scrutinee with them has no type in the
-    -- printed program
-    typed v = case v of
-                Var _ -> True
-                UnitV -> True
-                Lit _ -> True
-                Tuple vs -> all typed vs
-                Ptr _ a -> typedA a
-                TyApp w _ -> typed w
-                Some w -> typed w
-                Up _ -> True
-                _ -> False
     typedA a = case a of
                  Fun _ -> True
                  UnitA -> True
@@ -331,8 +334,9 @@ destructV ctx n t z v u
                                  e <- genE (bind x (V ti) ctx) (share (length ts)) t
                                  return (i,x,e)
                     Just . CaseV v <$> g (shuffle alts)
-      VPtr a | usable a -> do x <- freshRoot
-                              Just . Deref v x <$> genE (bind x (A a) ctx) n t
+      VPtr a -> do rare <- g (frequency [(1, return True), (5, return False)])
+                   tryOptions [ (if usable a then 4 else 0, deref a)
+                              , (if a == AAny || rare then 1 else 0, cast) ]
       VRaw r -> do k <- g (choose (0,3))
                    ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
                    alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
@@ -347,6 +351,12 @@ destructV ctx n t z v u
                       return (Just (IsNull v e1 (x,e2)))
       _ -> return Nothing
   where
+    deref a = do x <- freshRoot
+                 Just . Deref v x <$> genE (bind x (A a) ctx) n t
+    -- unchecked: any pointer type
+    cast = do b <- g (genAType (scope ctx) 1)
+              x <- freshRoot
+              Just . LetCast v b x <$> genE (bind x (V (VPtr b)) ctx) n t
     -- a boxed operand that a destructuring or an application can use
     usable a = case a of
                  ABox _ -> True
@@ -429,6 +439,9 @@ genVal ctx n t
           VPtr (APrim PInt) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))
                                ,(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)]))]
           VPtr (APrim PString) -> [(1, Just . stringLit <$> g genString)]
+          VPtr AAny -> [(2, do a <- g (genAType (scope ctx) 1)
+                               mv <- genVal ctx n (VPtr a)
+                               return (Up <$> mfilter typed mv))]
           VPtr a -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | deeper || cheap a]
           VSum ts -> [(1, tryOptions [(1, fmap (Inj i t) <$> genVal ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
           VProd fs -> [(1, fmap Tuple <$> allJust [genVal ctx (n-1) ti | (_,ti) <- fs]) | deeper]
