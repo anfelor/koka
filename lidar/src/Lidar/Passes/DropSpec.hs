@@ -26,6 +26,12 @@
   The shared branch is the original code. Where `e` allocates a block of the same size, `Reuse`
   has made the drop a `drop-reuse`, specialized below.
 
+  A plain drop saves a dup and a decrement per descendant passed on, at the cost of the code that
+  drops the rest of the contents. It is specialized only if the unique branch drops at most
+  `dropsPerPassed` values per descendant passed on (a guess, not measured); otherwise the dups and
+  the drop stay. A block with many fields of which only a few are read, as in Lean's structure
+  projections, then costs no more code than in Lean. A `drop-reuse` is always specialized.
+
   Where `Reuse` did not use the block of an inner box, `FuseDrops` has fused its level into the
   transfer. As in Koka's Parc, a descendant that is under a pointer in the contents is then
   duplicated in the unique branch as well, and the box on the way to it is dropped
@@ -51,9 +57,9 @@ import qualified Data.Map as M
 import Control.Monad( foldM )
 import Lidar.Syntax
 import Lidar.Build( compose )
-import Lidar.Traversal( child, fieldsAt, stepsFrom, within )
+import Lidar.Traversal( child, fieldsAt, stepsFrom, subexprs, within )
 import Lidar.Passes.Common( Way(..), transferOf, underLevels, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshNameFrom, freshPathFrom, perBody, projectAll, scopeOf )
-import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, liftE, local, state )
+import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, get, liftE, local, put, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, unboxRuGamma, dropRuCredit )
 
 type D a = M (Env,Gamma) NameSupply a
@@ -74,17 +80,38 @@ dsE :: VExpr -> D VExpr
 dsE expr
   = do (_,g) <- ask
        case transferOf g expr of
-         Just (others,ways,z,s,ru,e) -> compose (map (Dup 1) others) <$> specialize ways z s ru e
+         Just (others,ways,z,s,ru,e)
+           -> do spec <- specialize ways z s ru e
+                 case spec of
+                   Just e' -> return (compose (map (Dup 1) others) e')
+                   Nothing -> keepTransfer expr
          _ -> case expr of
                 DropRu z r e -> dropReuse z r e
                 _ -> typedChildren dsE expr
 
+-- A transfer that is not specialized: its dups and drop stay as they are.
+keepTransfer :: VExpr -> D VExpr
+keepTransfer expr
+  = case expr of
+      Dup n x e -> Dup n x <$> keepTransfer e
+      Drop z e -> Drop z <$> dsE e
+      _ -> fail "keepTransfer: not a transfer"
+
+-- The most values that the unique branch of a plain drop may drop per descendant it passes on.
+dropsPerPassed :: Int
+dropsPerPassed = 3
+
+drops :: VExpr -> Int
+drops e = (case e of { Drop{} -> 1; _ -> 0 }) + sum (map drops (subexprs e))
+
 -- In the unique branch, a descendant under a pointer is duplicated, and its box is dropped after
 -- the dups of its descendants (so that the drop is specialized as well). The unique branch frees
--- the block, or passes it to the join point for a `drop-reuse` binder `ru`.
-specialize :: [(Path,Way)] -> Path -> VType -> Maybe Path -> VExpr -> D VExpr
+-- the block, or passes it to the join point for a `drop-reuse` binder `ru`. Nothing if a plain
+-- drop is not worth specializing (then the names it took are given back).
+specialize :: [(Path,Way)] -> Path -> VType -> Maybe Path -> VExpr -> D (Maybe VExpr)
 specialize ways z s ru e
   = do (_,g) <- ask
+       names <- get
        j <- state (freshNameFrom "dsj")
        let p = child z SContents
            r = child z SCredit
@@ -97,10 +124,12 @@ specialize ways z s ru e
                                             return ([(x,Owned,t)],Jump j [] [Var r],Jump j [] [NoReuse n desc])
        g' <- liftE (unboxRuGamma g z)
        taken <- withGamma g' (dropExcept (moved ++ unders) p s (compose covered (underLevels ways give)))
-       unique <- dsE (UnboxRu z taken)
-       let shared = compose (map (Dup 1 . fst) ways) (Drop z giveNone)
-       body <- bind [(x,V t) | (x,_,t) <- ps] (dsE e)
-       return (Join j [] ps body (IsUnique z unique shared))
+       if ru == Nothing && drops taken > dropsPerPassed * length ways
+         then put names >> return Nothing
+         else do unique <- dsE (UnboxRu z taken)
+                 let shared = compose (map (Dup 1 . fst) ways) (Drop z giveNone)
+                 body <- bind [(x,V t) | (x,_,t) <- ps] (dsE e)
+                 return (Just (Join j [] ps body (IsUnique z unique shared)))
 
 -- `let r = drop-reuse z in e` without a transfer to specialize: its definition, where the
 -- unique branch drops the contents.
