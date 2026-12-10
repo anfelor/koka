@@ -106,7 +106,7 @@ shortSteps fields = go []
           SInjA _ c@(Con n) : rest -> show c : go (M.findWithDefault [] n fields) rest
           s : rest -> show s : go [] rest
     toAlt SRest{} = True
-    toAlt s = s `elem` [SDeref, SRoll, SWhnf, SDelay, SLo, SHi]
+    toAlt s = isSplitStep s || s `elem` [SDeref, SRoll, SWhnf, SDelay]
     toBox s = s `elem` [SDeref, SRoll]
 
 -- The paths of a definition: shortened, unless another binder of the definition would print the

@@ -656,7 +656,7 @@ sideP z step = do raw <- pathP; sym "->"; x <- childBinder (Var z) (const step) 
 
 splitP :: P VExpr
 splitP = do z <- localP; kw "at"; k <- intP; kw "of"
-            SplitA z k <$> sideP z SLo <*> sideP z SHi
+            SplitA z k <$> sideP z (SLo k) <*> sideP z (SHi k)
 
 isNullP :: P VExpr
 isNullP = do v <- valP; kw "of"

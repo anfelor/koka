@@ -335,7 +335,7 @@ knownAt known (Path x ss)
           (Roll _ b, SRoll:as) -> insideA b as
           (InjA i _ _, SInjA j _:as) | i == j -> insideA a as
           (InjA i _ _, SRest excluded:as) | i `notElem` excluded -> insideA a as
-          (InjA _ _ _, s:as) | s `elem` [SLo,SHi] -> insideA a as
+          (InjA _ _ _, s:as) | isSplitStep s -> insideA a as
           (InjLazy Whnf _ b, SWhnf:as) -> insideA b as
           (InjLazy Delay _ b, SDelay:as) -> insideA b as
           _ -> Nothing

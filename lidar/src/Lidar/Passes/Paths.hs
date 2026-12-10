@@ -19,7 +19,8 @@
   of a variable whose binders in one of its alternatives are already in scope is that
   alternative. A cast of a variable `z` while `z.cast` is in scope casts `z.cast` instead,
   since that binder may have another type. The default path of a `[case-a]` includes the
-  excluded tags, which determine the type of its binder.
+  excluded tags, which determine the type of its binder. Likewise, the paths of
+  a `[split-a]` include its threshold.
 
   The names in a description need not be in scope (see `Contents`). A name out of scope is
   renamed like its first binder in the definition, so the pass runs twice: once to find the

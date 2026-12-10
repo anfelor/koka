@@ -69,8 +69,8 @@ partition v ts alts def
         let (ls,rs) = span ((< k) . fst) ts
             (left,right) = span (\(i,_,_) -> i < k) alts
             defaultFor ss = if any (\(i,_) -> i `notElem` selected) ss then def else Nothing
-        let x = child v SLo
-            y = child v SHi
+        let x = child v (SLo k)
+            y = child v (SHi k)
         e1 <- partition x ls left (defaultFor ls)
         e2 <- partition y rs right (defaultFor rs)
         return (SplitA v k (x,e1) (y,e2))

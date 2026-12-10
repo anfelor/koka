@@ -116,7 +116,7 @@ descendB fn fv fb expr
       CaseV v alts          -> CaseV <$> fv v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injVStep i x] e) alts
       CaseA v alts def      -> CaseA <$> fn v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injAStep i x] e) alts
                                        <*> traverse (\(x,e) -> one x [restStep [i | (i,_,_) <- alts]] e) def
-      SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo] e1 <*> one y [SHi] e2
+      SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo k] e1 <*> one y [SHi k] e2
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
       Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> fv v <*> one x [SDeref] e
       LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> fv v <*> one x [SCast] e

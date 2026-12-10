@@ -403,7 +403,7 @@ data Step = SField Int Field       -- [proj]
           | SRoll                  -- [unroll]
           | SInjA Int Con         -- [case-a]: an explicit alternative
           | SRest [Int]           -- [case-a]: the default, with its excluded tags in order
-          | SLo | SHi              -- [split-a]
+          | SLo Int | SHi Int      -- [split-a]: the side and its threshold
           | SWhnf | SDelay         -- [if-whnf]
           | SContents | SCredit    -- [bunbox]: the contents; [unbox-ru], [lock]: the rest of the block
           | SOpen Name             -- [case-open]
@@ -423,14 +423,19 @@ instance Show Step where
              SRoll     -> "roll"
              SInjA _ c -> show c
              SRest is  -> "rest" ++ concatMap (('-':) . show) is
-             SLo       -> "lo"
-             SHi       -> "hi"
+             SLo k     -> "lo-" ++ show k
+             SHi k     -> "hi-" ++ show k
              SWhnf     -> "whnf"
              SDelay    -> "delay"
              SContents -> "contents"
              SCredit   -> "credit"
              SOpen c   -> show c
              SSome     -> "some"
+
+isSplitStep :: Step -> Bool
+isSplitStep SLo{} = True
+isSplitStep SHi{} = True
+isSplitStep _ = False
 
 -- the constructor of an alternative of a sum, for reading the IR: steps and types compare by tag
 newtype Con = Con Name

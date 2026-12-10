@@ -364,7 +364,7 @@ lockGamma :: Gamma -> Path -> Q Gamma
 lockGamma g z
   = do s <- inferAVar g z >>= boxContents
        t <- case z of
-              Path r ss | (SInjA _ _ : splits) <- reverse ss, (SDelay : SRoll : rest) <- dropWhile (`elem` [SLo,SHi]) splits
+              Path r ss | (SInjA _ _ : splits) <- reverse ss, (SDelay : SRoll : rest) <- dropWhile isSplitStep splits
                 -> inferAVar g (Path r (reverse rest))
               _ -> Left ("locking " ++ show z ++ ", which is not a thunk of a lazy value")
        n <- reuseSize s

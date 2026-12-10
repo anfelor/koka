@@ -299,8 +299,8 @@ alternative s
       SInjV{} -> True
       SInjA{} -> True
       SRest{} -> True
-      SLo -> True
-      SHi -> True
+      SLo{} -> True
+      SHi{} -> True
       SWhnf -> True
       SDelay -> True
       SOpen{} -> True

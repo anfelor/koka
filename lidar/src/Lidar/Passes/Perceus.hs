@@ -227,8 +227,8 @@ keepsPtr s
       SRoll -> True
       SInjA _ _ -> True
       SRest{} -> True
-      SLo -> True
-      SHi -> True
+      SLo{} -> True
+      SHi{} -> True
       SWhnf -> True
       SDelay -> True
       _ -> False
