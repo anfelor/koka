@@ -56,7 +56,10 @@ inlineDef def
       DefFun{ defArgs = ps } -> def{ defArgs = [(x,m,substVType sub t) | (x,m,t) <- ps], defRes = substVType sub (defRes def), defBody = body }
       DefVal{} -> def{ defType = substVType sub (defType def), defBody = body }
   where
-    (allVals,scruts,splitBoxes) = valuesE (defBody def)
+    (bindings,scruts,splitBoxes,tested) = valuesE (defBody def)
+    -- A structural let can own a copy of a borrowed reference. A uniqueness
+    -- test on that copy needs its owning root even when the pointers are equal.
+    allVals = M.withoutKeys bindings tested
     -- A dereference or cast of a variable binds a child of its operand path.
     -- Keep that path when substituting a literal would require a fresh root.
     kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
@@ -96,17 +99,18 @@ structural v
       Lit _ -> True
       _ -> False
 
-valuesE :: VExpr -> (Values,S.Set Path,S.Set Path)
+valuesE :: VExpr -> (Values,S.Set Path,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
-             Let x _ (Ret v) _ | structural v -> (M.singleton x v,S.empty,S.empty)
-             Deref (Var x) _ _ -> (M.empty,S.singleton x,S.empty)
-             LetCast (Var x) _ _ _ -> (M.empty,S.singleton x,S.empty)
-             Dup _ x _ -> (M.empty,S.singleton x,S.empty)
-             UnboxRu x _ -> (M.empty,S.empty,S.singleton x)
-             ReuseBox x _ _ -> (M.empty,S.empty,S.singleton x)
-             Lock x _ -> (M.empty,S.empty,S.singleton x)
+             Let x _ (Ret v) _ | structural v -> (M.singleton x v,mempty,mempty,mempty)
+             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
+             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
+             Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
+             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty)
+             ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty)
+             Lock x _ -> (mempty,mempty,S.singleton x,mempty)
+             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
              _ -> mempty
 
 -- remove the lets of the inlined values, and the forms that use them as a whole
