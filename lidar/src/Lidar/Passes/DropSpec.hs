@@ -15,9 +15,10 @@
   the same size, `r` is freed (`free r`). Otherwise `Reuse` uses it, and also makes the form from
   a plain `drop` of a box whose block it uses.
 
-  The drops of fields `f̄` of the contents at the start of `e` (and the projections and
-  dereferences of fields among them, which move before the form) move into its unique branch,
-  and cancel the dups of the shared one, which duplicates the other fields:
+  The drops of fields `f̄` of the contents at the start of `e` (and the projections,
+  dereferences, casts and unrollings of fields among them, which move before the form) move
+  into its unique branch, and cancel the dups of the shared one, which duplicates the other
+  fields:
 
     let r = reuse t in drop f̄; e
       ~>  join j(r) = e
@@ -72,29 +73,32 @@ count :: (VExpr -> Bool) -> VExpr -> Int
 count p e = fromEnum (p e) + sum (map (count p) (subexprs e))
 
 -- `let r = reuse t in e`. The drops of fields of `t.contents` at the start of `e` move into its
--- unique branch, whose shared branch duplicates the other fields instead (the projections and
--- dereferences of fields among them move before it). A plain drop (`free r` before or after the
--- drops) is not specialized if the drops are more than `dropsPerPassed` per field passed on.
--- Without drops or `free r`, it becomes its definition.
+-- unique branch, whose shared branch duplicates the other fields instead (the projections,
+-- dereferences, casts and unrollings of fields among them move before it). A plain drop (`free r`
+-- before or after the drops) is not specialized if the drops are more than `dropsPerPassed`
+-- per field passed on. Without drops or `free r`, it becomes its definition.
 reuseBox :: Path -> Path -> VExpr -> D VExpr
 reuseBox t r = reads False []
   where
     p = child t SContents
-    -- the field of `t.contents` that a drop of `y` drops: `y`, or the pointer `y` dereferences
+    -- the field of `t.contents` that a drop of `y` drops: `y`, or the pointer that `y` aliases
+    -- (by dereferences, casts and unrollings)
     fieldOf y | not (y `within` p) = Nothing
-              | otherwise = case reverse (stepsFrom p y) of
-                              SDeref : ss | all isField ss -> Just (foldl child p (reverse ss))
-                              ss | all isField ss -> Just y
+              | otherwise = case span isField (stepsFrom p y) of
+                              (fs,as) | all isAlias as -> Just (foldl child p fs)
                               _ -> Nothing
     isField s = case s of
                   SField _ _ -> True
                   _ -> False
+    isAlias s = s `elem` [SDeref,SCast,SRoll]
     -- `plain`: whether a `free r` was seen; `ds`: the drops seen, with the fields they drop
     reads plain ds expr
       = case expr of
           Free r' e | r' == r, not plain -> reads True ds e
           Deref (Var x) _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Proj (Var x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          LetCast (Var x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Unroll x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
           -- a dropped sum
           Let u VUnit e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind [(u,V VUnit)] (reads plain (ds ++ [(Let u VUnit e1,f)]) e)
