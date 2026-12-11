@@ -10,8 +10,8 @@
 {- Linearity checker for programs after Perceus.
 
   Variables of a trivial type (without pointers, also through named types: `trivialTy`) are
-  unrestricted, and so are their aliases, such as a `[let-cast]` of one to a type that is not
-  trivial (`trivialVarIn`). Every other variable is a path (see `Syntax.Path`) and has the mode of its owner, the longest variable on its path that is a
+  unrestricted, as are their descendants, even through an unchecked cast (`trivialVarIn`).
+  Every other variable is a path (see `Syntax.Path`) and has the mode of its owner, the longest variable on its path that is a
   root (or, in the body of a join point, a variable it captures). An owned root holds one
   reference, which must be consumed exactly once on every path; a borrowed root (a borrowed
   parameter, or a binder of a destructuring of a value that is not a variable) holds a

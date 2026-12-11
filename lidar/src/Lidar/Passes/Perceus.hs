@@ -16,7 +16,7 @@
 
   At each point, the topmost variables that are still used hold the references (`held`), and
   the variables below them (the paths that pass through them: see `Syntax.Path`) are borrowed
-  from them. Borrowed parameters and variables of a trivial type (or aliases of one, see
+  from them. Borrowed parameters and variables of a trivial type (or descendants of one, see
   `trivialVarIn`) hold no references. Nor do the persistent variables of `[let-glob]` (its
   binder, and the variables below it with the same blocks), whose owned uses need no
   duplication; the contents of their boxes are borrowed.
