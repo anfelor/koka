@@ -50,7 +50,7 @@
   whose value is unused and whose null branch is `unreachable` goes away: in `std/core/hnd`, a
   dummy may pass with the flag clear (the result of a final yield's continuation, or of a
   closure at a type variable), and only a used value needs the test. Inlining leaves such cases, mostly on constructors without
-  fields. The bindings of values, pointers, rolls and globals that are then unused are removed.
+  fields. The bindings of values, projections, pointers, rolls and globals that are then unused are removed.
   A let that only returns its binder is its bound expression, `let x = e in ret x` ~> `e`, so
   that a call there is in tail position (for `TailRec`): Lean's IR binds every call.
 
@@ -257,6 +257,7 @@ knownE known expr
            in if isRet e1' && not (usedIn x fv2) then r2
               else if e2' == Ret (Var x) then (e1',fv1)
               else rebuilt [fv1,fv2] (Let x t e1' e2')
+      Proj v i x e -> keepIfUsed x (Proj v i x) [] (knownE (shadow [x] known) e)
       Deref v x e -> keepIfUsed x (Deref v x) [] (knownE (shadow [x] known) e)
       LetCast v b x e -> keepIfUsed x (LetCast v b x) [] (knownE (shadow [x] known) e)
       LetGlob x g ts e -> keepIfUsed x (LetGlob x g ts) [] (knownE (shadow [x] known) e)
