@@ -27,6 +27,7 @@ import Data.List( sortOn )
 import Test.QuickCheck hiding ( Fun )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Traversal( fvA )
 import Lidar.Types( alphaEq, inst, forallA )
 import Lidar.Env( Env(..), dataBody )
 import Lidar.Passes.Common( trivialTy )
@@ -594,6 +595,14 @@ genAVal ctx n a
              [] -> return Nothing
              fs -> Just <$> g (elements fs)
     lam ps r = do xs <- mapM (const freshRoot) ps
-                  let ctx' = foldr (\(x,(_,p)) -> bind x (V p)) (nested ctx) (zip xs ps)
+                  used <- gets gsConsumed
+                  -- A lambda owns its captures. Capturing an available unique
+                  -- variable therefore consumes its uniqueness in the outer scope.
+                  let available = [(x,t) | (x,t) <- cUniques ctx, S.notMember x used]
+                      owned = zip xs (map snd ps) ++ available
+                      ctx' = foldr (\(x,t) -> bind x (V t)) (nested ctx){ cUniques = [] } owned
                   e <- genE ctx' (n `div` 2) r
-                  return (Just (Lam [(x,m,p) | (x,(m,p)) <- zip xs ps] r e))
+                  let closure = Lam [(x,m,p) | (x,(m,p)) <- zip xs ps] r e
+                      captured = S.intersection (S.fromList (map fst available)) (fvA closure)
+                  modify (\st -> st{ gsConsumed = S.union captured (gsConsumed st) })
+                  return (Just closure)
