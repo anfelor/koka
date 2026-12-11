@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
-{- Unique contexts in join points (right after TailRec).
+{- Unique contexts in join points (after TailRec and Reuse).
 
   A context that is unique can be plugged and appended in place without `ctx-copy`. This
   pass finds the binders of contexts that always hold a unique value, makes the parameters

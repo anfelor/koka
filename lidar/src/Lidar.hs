@@ -117,13 +117,14 @@ pipeline opts
        , Require "linear" checkLinear
        , Pass "perceus" perceusProgram
        , purePass "tailrec" tailRecProgram
-       , purePass "uniquejoins" uniqueJoinsProgram
        ]
     -- Without reuse every constructor allocates, so FIP is checked only with reuse.
     ++ whenReuse
        [ Advise "fip" checkFip
        , Pass "reuse" reuseProgram
        ]
+    -- After reuse, so that FIP is checked on its result.
+    ++ [ purePass "uniquejoins" uniqueJoinsProgram ]
     -- Expands the reuse forms that Perceus and reuse make, and specializes the other drops.
     ++ [ Pass "dropspec" dropSpecProgram ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
