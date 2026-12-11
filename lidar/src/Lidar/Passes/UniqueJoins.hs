@@ -205,7 +205,9 @@ rewrite u expr
                  return (Let c (inst tvs tys t) (CtxCopy v), Var c)
             | otherwise = return (id,v)
       CtxCopy v | uniq u v -> pure (Ret v)
-      Let x _ (CtxCopy v) e | uniq u v -> rewrite u (replaceE (M.singleton x v) e)
+      -- Rewrite with the facts about x before substituting v: a dup of x may
+      -- have demoted it even though v was unique at the copy.
+      Let x _ (CtxCopy v) e | uniq u v -> replaceE (M.singleton x v) <$> rewrite u e
       _ -> descendE pure pure (\_ e -> rewrite u e) expr
   where
     params ps = [(x,if S.member x u then Unique else m,t) | (x,m,t) <- ps]
