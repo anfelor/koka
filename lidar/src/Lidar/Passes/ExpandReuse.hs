@@ -21,11 +21,12 @@
   without a test, and only stores the fields that its description does not already hold
   (Lean's fast path); in the second branch it is empty and the box is allocated freshly
   (the slow path). Only the allocation is copied: the rest of the statement (a `ret`, call,
-  application or jump, or a `let` of a `ret`, call or application together with its body) is
-  the body of the join point, which captures its variables. A `let` of the allocation itself
-  binds its variable by the join point instead. Nested allocations in credits are bound
-  innermost first, and the other allocations inside one (fresh boxes and closures) are bound
-  by a `let` before the test, so that each branch only writes the credit's own block.
+  application or jump) is the body of the join point, which captures its variables. A
+  surrounding `let` keeps its continuation outside the join: the continuation may need a
+  reference duplicated before the bound statement. A returned allocation needs no join.
+  Nested allocations in credits are bound innermost first, and the other allocations inside
+  one (fresh boxes and closures) are bound by a `let` before the test, so that each branch
+  only writes the credit's own block.
 
   The blocks on the path of a context `ctx K` to its hole cannot be bound by themselves, as the
   hole must stay in `K`. The whole context is bound instead, by a unique parameter: its other
@@ -91,10 +92,6 @@ exE :: Full -> VExpr -> X VExpr
 exE full expr
   = case expr of
       _ | isStatement expr -> statement expr >>= allocate full
-      Let x t e1 e2 | isStatement e1
-        -> do e1' <- statement e1
-              e2' <- exE (S.union full (fullOf [(x,t)])) e2
-              allocate full (Let x t e1' e2')
       Let x t e1 e2 -> do e1' <- exE full e1
                           e2' <- exE (S.union full (fullOf [(x,t)])) e2
                           t' <- untagged x t
@@ -150,11 +147,9 @@ allocate :: Full -> VExpr -> X VExpr
 allocate full stmt
   = case pick (`S.notMember` full) stmt of
       Nothing -> return stmt
-      Just (u,_,_) | Let x t (Ret v) e <- stmt, v == u
-        -> do j <- fresh "reusejp"
-              (u',bs) <- hoist u
-              body <- test full (Jump j [] [u'])
-              return (lets bs (Join j [] [(x,modeOf u,t)] e body))
+      Just (u,_,_) | Ret v <- stmt, v == u
+        -> do (u',bs) <- hoist u
+              lets bs <$> test full (Ret u')
       Just (u,m,t)
         -> do j <- fresh "reusejp"
               x <- root <$> fresh "alloc"
@@ -162,10 +157,6 @@ allocate full stmt
               (u',bs) <- hoist u
               body <- test full (Jump j [] [u'])
               return (lets bs (Join j [] [(x,m,t)] e body))
-  where
-    modeOf u = case u of
-                 Context{} -> Unique
-                 _ -> Owned
 
 -- Alternatives that are the same statement up to an allocation in the same credit `r` jump to
 -- one join point, after one test of `r` if it may be empty.
@@ -249,18 +240,12 @@ allocates val
   where
     allocatesV = getAny . getConst . descendV (Const . Any . allocates) (Const . Any . allocatesV)
 
--- the values of a statement; those of a `let` are those of its bound expression
+-- the values of a statement
 values :: VExpr -> [VVal]
-values stmt
-  = case stmt of
-      Let _ _ e1 _ -> values e1
-      _ -> getConst (descendE (const (Const [])) (Const . pure) (\_ _ -> Const []) stmt)
+values = getConst . descendE (const (Const [])) (Const . pure) (\_ _ -> Const [])
 
 replace :: VVal -> VVal -> VExpr -> VExpr
-replace u x stmt
-  = case stmt of
-      Let y t e1 e2 -> Let y t (replace u x e1) e2
-      _ -> runIdentity (descendE pure (Identity . replaceV) (\_ e -> Identity e) stmt)
+replace u x = runIdentity . descendE pure (Identity . replaceV) (\_ e -> Identity e)
   where
     replaceV v | v == u = x
                | otherwise = mapV replaceA replaceV v
