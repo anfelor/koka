@@ -78,7 +78,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, mapLams, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
@@ -126,10 +126,17 @@ prepare env g expr
   = case expr of
       _ | (x:_) <- nestedCaptures env g expr
         -> do t <- maybe (fail ("unknown variable " ++ show x)) return (M.lookup x g)
-              c <- fresh "c"
-              let renamed = runIdentity (descendE pure (lamsV (\_ _ e -> pure (renamePath x c e))) (\_ e -> pure e) expr)
+              let inClosures f = runIdentity (descendE pure (pure . mapLams f) (const pure) expr)
               case t of
-                V vt -> prepare env g (Let c vt (Ret (Var x)) renamed)
+                V vt -> do c <- fresh "c"
+                           prepare env g (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
+                -- A dereference is not a value we can let-bind. Capture its pointer
+                -- and recover the boxed operand in the closures that use it.
+                A _ | Path n ss <- x, SDeref : rest <- reverse ss
+                    , let p = Path n (reverse rest), M.member p g
+                    -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = Deref (Var p) x e
+                                         | otherwise = e
+                       in prepare env g (inClosures rebind)
                 A _ -> fail ("captured boxed variable " ++ show x)
       Call f tys vs
         | ((i,v):_) <- [(i,v) | (i,(Borrowed,v)) <- zip [0..] (zip (paramModes env f (length vs)) vs), not (borrowable v)]
