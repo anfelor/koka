@@ -85,9 +85,10 @@ pub fun empty() : vector<a>
 
 // Return the element at position `index`  in vector `v`.
 // Raise an out of bounds exception if `index < 0`  or `index >= v.length`.
-pub fun @index( ^v : vector<a>, ^index : int ) : exn a
+pub inline fun @index( ^v : vector<a>, ^index : int ) : exn a
   val idx = index.ssize_t()
-  if idx < v.lengthz then unsafe-idx(v,idx) else throw("index out of bounds",ExnRange)
+  if idx.is-neg || idx >= v.lengthz then throw("index out of bounds",ExnRange)
+  unsafe-idx(v,idx)
 
 // Return the element at position `index` in vector `v`, or `Nothing` if out of bounds
 pub fun at( ^v : vector<a>, ^index : int ) : maybe<a>
