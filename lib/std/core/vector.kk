@@ -53,7 +53,7 @@ inline extern unsafe-assign/@index( ^self : local-var<s,vector<a>>, ^index : ssi
 pub inline fun assign/@index( ^self : local-var<s,vector<a>>, ^index : int, assigned : a ) : <local<s>,exn|e> ()
   with pretend-no-div
   val idx = index.ssize_t()
-  if idx < self.lengthz then self[idx] := assigned else throw("index out of bounds",ExnRange)  
+  if !idx.is-neg && idx < self.lengthz then self[idx] := assigned else throw("index out of bounds",ExnRange)  
 
 // Length of a vector.
 inline extern lengthz( ^v : vector<a> ) : ssize_t
@@ -93,7 +93,7 @@ pub inline fun @index( ^v : vector<a>, ^index : int ) : exn a
 // Return the element at position `index` in vector `v`, or `Nothing` if out of bounds
 pub fun at( ^v : vector<a>, ^index : int ) : maybe<a>
   val idx = index.ssize_t
-  if idx < v.lengthz then Just(unsafe-idx(v,idx)) else Nothing
+  if !idx.is-neg && idx < v.lengthz then Just(unsafe-idx(v,idx)) else Nothing
 
 // Return the length of a vector.
 pub fun length( ^v : vector<a> ) : int
