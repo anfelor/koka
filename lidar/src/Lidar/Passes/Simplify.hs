@@ -54,6 +54,13 @@
   A let that only returns its binder is its bound expression, `let x = e in ret x` ~> `e`, so
   that a call there is in tail position (for `TailRec`): Lean's IR binds every call.
 
+  A box built from the contents that `let box` read out of a pointer is that pointer:
+  `ptr (box ⟨p.deref.scan | p.deref.raw⟩)` ~> `p`, which has the same type, as `Box V` is
+  structural. Specialization reads a key such as a pair out of its box to compare it and passes
+  it on to code that takes it boxed; as a new box, it would be allocated again whenever the old
+  one is shared, as its block can be reused only if it is unique. A folded box is left alone:
+  `fold` names its datatype, which may differ from that of `p` with the same contents.
+
   Last, a binding whose results are all `some` loses its null test, as a join parameter does:
 
     let x : V? = K[ret (some v)] in is-null x of { null -> e₃; x.some -> e₂ }
@@ -69,7 +76,7 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( varPath, injection, child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs
+import Lidar.Traversal( Visit(..), varPath, injection, child, descendA, descendAll, descendE, descendS, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs
                       , usedIn, within, visitV, root, bindPaths, bindVal, bindParts, paramPaths, whole )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substV, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
@@ -82,7 +89,7 @@ simplifyProgram prog = perBody (simplifyDef (envOf prog)) prog
 simplifyDef :: Env -> Def -> Either String VExpr
 simplifyDef env def
   = do copied <- evalM (restsE env (defGamma def) (copyE (defScope def) (const Nothing) inlined)) () ()
-       return (nonNullE (fst (knownE M.empty (freshE copied))))
+       return (nonNullE (fst (knownE M.empty (reboxE (freshE copied)))))
   where
     inlined = evalState (inlineE (cutE (defResult def) (defBody def))) (freshFor def)
 
@@ -228,6 +235,40 @@ restsE env g expr
 
 shadow :: [Path] -> M.Map Path a -> M.Map Path a
 shadow xs sub = foldr M.delete sub xs
+
+-- boxes rebuilt from their own contents
+
+reboxE :: VExpr -> VExpr
+reboxE = runIdentity . goE
+  where
+    goE = descendE pure goV (const goE)
+    goV = Visit (Identity . goS) pure
+    goS v = case v of
+              Ptr _ a | Just p <- reboxed a -> SVar p
+              _ -> runIdentity (descendS goA goV v)
+    goA a = case a of
+              Lam ps r e -> Lam ps r <$> goE e
+              _ -> descendA pure goA goV a
+
+-- The pointer `p` whose block holds the contents of `box v`, if `v` is what `let box` read out of
+-- `p.deref`.
+reboxed :: AVal -> Maybe Path
+reboxed a
+  = case a of
+      Box (VVal s r) -> do Path x zs <- contents s r
+                           case reverse zs of
+                             SDeref:ps -> Just (Path x (reverse ps))
+                             _ -> Nothing
+      _ -> Nothing
+  where
+    contents s r = case (s,r) of
+                     (SVar z, RVar y) | Just z' <- part SScan z, Just y' <- part SRaw y, z' == y' -> Just z'
+                     (SVar z, RUnit) -> part SScan z
+                     (SUnit, RVar y) -> part SRaw y
+                     _ -> Nothing
+    part s (Path x zs) = case reverse zs of
+                           s':rs | s' == s -> Just (Path x (reverse rs))
+                           _ -> Nothing
 
 -- fresh contexts
 
